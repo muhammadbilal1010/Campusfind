@@ -49,6 +49,13 @@ public final class CampusStore {
         }
 
         boolean removedOldSamples = result.removeIf(item -> item.id.startsWith("sample-"));
+        boolean restoredMultiClaimAvailability = false;
+        for (CampusItem item : result) {
+            if ("CLAIM_PENDING".equals(item.status)) {
+                item.status = "OPEN";
+                restoredMultiClaimAvailability = true;
+            }
+        }
         boolean addedStarterReports = false;
         if (!p.getBoolean(STARTER_REPORTS_ADDED, false)) {
             for (CampusItem starter : starterReports()) {
@@ -58,7 +65,7 @@ public final class CampusStore {
             }
             p.edit().putBoolean(STARTER_REPORTS_ADDED, true).apply();
         }
-        if (raw == null || removedOldSamples || addedStarterReports) saveItems(context, result);
+        if (raw == null || removedOldSamples || restoredMultiClaimAvailability || addedStarterReports) saveItems(context, result);
         if (removedOldSamples) removeDemoReferences(context);
         return result;
     }

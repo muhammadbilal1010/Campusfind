@@ -118,6 +118,7 @@ public class MainActivity extends Activity {
                 case "report": showReport(previous.argument); break;
                 case "my_reports": showMyReports(); break;
                 case "my_claims": showMyClaims(); break;
+                case "owner_claims": showOwnerClaims(previous.argument); break;
                 case "admin": showAdmin(); break;
                 default: showHome(); break;
             }
@@ -352,7 +353,17 @@ public class MainActivity extends Activity {
         TextView save = button(CampusStore.savedIds(this).contains(item.id) ? "Saved" : "Save", C_SAGE, C_INK);
         LinearLayout.LayoutParams sv = new LinearLayout.LayoutParams(dp(94), dp(50)); sv.leftMargin = dp(9); actions.addView(save, sv);
         save.setOnClickListener(v -> { CampusStore.toggleSaved(this, item.id); showDetail(item); });
-        if (item.ownerEmail.equalsIgnoreCase(CampusStore.profileEmail(this))) {
+        boolean owner = item.ownerEmail.equalsIgnoreCase(CampusStore.profileEmail(this));
+        if (owner && "FOUND".equals(item.type)) {
+            int pendingClaims = countPendingClaims(item.id);
+            if (pendingClaims > 0) {
+                TextView review = button("Review " + pendingClaims + (pendingClaims == 1 ? " claim" : " claims"), C_SAGE, C_INK);
+                page.addView(review, top(13));
+                review.setOnClickListener(v -> showOwnerClaims(item.id));
+                page.addView(text("Read each private clue and choose who should receive the item.", 12, C_MUTED, false), top(6));
+            }
+        }
+        if (owner) {
             TextView remove = button("Remove my post", C_CLAY_LIGHT, C_CLAY);
             page.addView(remove, top(13));
             remove.setOnClickListener(v -> confirmRemovePost(item, this::returnAfterRemovingPost));
@@ -461,6 +472,12 @@ public class MainActivity extends Activity {
         int count=0;
         for(CampusItem item:sortedItems(CampusStore.items(this))) if(item.ownerEmail.equalsIgnoreCase(CampusStore.profileEmail(this))) {
             LinearLayout wrap=column(); wrap.addView(itemCard(item),top(10));
+            if ("FOUND".equals(item.type) && countClaims(item.id) > 0) {
+                int pendingClaims = countPendingClaims(item.id);
+                TextView review=button(pendingClaims > 0 ? "Review " + pendingClaims + (pendingClaims == 1 ? " claim" : " claims") : "View claim decision",C_SAGE,C_INK);
+                wrap.addView(review,top(6));
+                review.setOnClickListener(v->showOwnerClaims(item.id));
+            }
             if(!item.status.equals("RETURNED") && !item.status.equals("CLOSED")) {
                 TextView close=button("Mark as returned / close",C_SAGE,C_INK); wrap.addView(close,top(6));
                 close.setOnClickListener(v->{item.status="RETURNED"; CampusStore.upsertItem(this,item); toast("Report marked returned."); showMyReports();});
@@ -470,6 +487,43 @@ public class MainActivity extends Activity {
             page.addView(wrap); count++;
         }
         if(count==0) emptyState("No reports yet", "When you post a lost or found item, it’ll show up here.");
+    }
+
+    private void showOwnerClaims(String itemId) {
+        CampusItem item=findItem(itemId);
+        if(item==null || !item.ownerEmail.equalsIgnoreCase(CampusStore.profileEmail(this))) {
+            toast("Only the person who posted this item can review its claims.");
+            navigateBack();
+            return;
+        }
+        enterScreen("owner_claims",item.id);
+        startPage(false,""); addBackMasthead("Claim requests",this::navigateBack);
+        TextView eyebrow=text("YOUR FOUND ITEM",10,C_CLAY,true); eyebrow.setLetterSpacing(.1f); page.addView(eyebrow,top(21));
+        TextView title=text("Who says it’s theirs?",27,C_INK,true); title.setTypeface(Typeface.create("serif",Typeface.BOLD)); page.addView(title,top(4));
+        page.addView(itemCard(item),top(14));
+        page.addView(text("Compare each private clue with what you know. Choosing one person closes the other pending claims.",13,C_INK_SOFT,false),top(12));
+        int count=0;
+        for(CampusClaim claim:CampusStore.claims(this)) if(claim.itemId.equals(item.id)) {
+            page.addView(ownerClaimCard(claim,item),top(10)); count++;
+        }
+        if(count==0) emptyState("No claims yet","New claims for this found item will appear here.");
+    }
+
+    private LinearLayout ownerClaimCard(CampusClaim claim,CampusItem item) {
+        LinearLayout card=panel(C_SURFACE,18);card.setPadding(dp(15),dp(14),dp(15),dp(14));
+        card.addView(text(claim.claimantName,17,C_INK,true));
+        card.addView(chip(claim.status.equals("VERIFIED")?"CHOSEN":claim.status.equals("REJECTED")?"DECLINED":claim.status.equals("RETURNED")?"RETURNED":"WAITING FOR YOUR DECISION",true,"VERIFIED".equals(claim.status)),top(8));
+        card.addView(text(claim.claimantEmail,12,C_MUTED,false),top(8));
+        card.addView(text("Their private clue",10,C_SAGE_DARK,true),top(11));
+        card.addView(text("“"+claim.proof+"”",14,C_INK_SOFT,false),top(3));
+        if("PENDING".equals(claim.status) && "OPEN".equals(item.status)) {
+            LinearLayout actions=row();card.addView(actions,top(13));
+            TextView choose=button("Choose this person",C_INK,C_WHITE);actions.addView(choose,new LinearLayout.LayoutParams(0,dp(43),1));
+            TextView decline=button("Decline",C_CLAY_LIGHT,C_CLAY);LinearLayout.LayoutParams declineP=new LinearLayout.LayoutParams(dp(88),dp(43));declineP.leftMargin=dp(8);actions.addView(decline,declineP);
+            choose.setOnClickListener(v->chooseClaimant(item,claim));
+            decline.setOnClickListener(v->{updateClaimStatus(claim.id,"REJECTED");toast("Claim declined. The post stays open for other claimants.");showOwnerClaims(item.id);});
+        }
+        return card;
     }
 
     private void showMyClaims() {
@@ -514,7 +568,7 @@ public class MainActivity extends Activity {
             LinearLayout actions=row(); card.addView(actions,top(12));
             TextView accept=button("Verify ownership",C_INK,C_WHITE); actions.addView(accept,new LinearLayout.LayoutParams(0,dp(42),1));
             TextView reject=button("Decline",C_CLAY_LIGHT,C_CLAY); LinearLayout.LayoutParams rp=new LinearLayout.LayoutParams(dp(86),dp(42));rp.leftMargin=dp(8);actions.addView(reject,rp);
-            accept.setOnClickListener(v->{updateClaimStatus(claim.id,"VERIFIED");if(item!=null){item.status="VERIFIED";CampusStore.upsertItem(this,item);}toast("Claim verified. Arrange a safe handover.");showAdmin();});
+            accept.setOnClickListener(v->{if(item!=null)chooseClaimant(item,claim);else{updateClaimStatus(claim.id,"VERIFIED");showAdmin();}});
             reject.setOnClickListener(v->{updateClaimStatus(claim.id,"REJECTED");showAdmin();});
         } else if("VERIFIED".equals(claim.status)) {
             TextView returned=button("I’ve got it back",C_SAGE,C_INK); card.addView(returned,top(12)); returned.setOnClickListener(v->{updateClaimStatus(claim.id,"RETURNED");if(item!=null){item.status="RETURNED";CampusStore.upsertItem(this,item);}showMyClaims();});
@@ -574,14 +628,30 @@ public class MainActivity extends Activity {
     }
 
     private void claimItem(CampusItem item) {
+        for(CampusClaim existing:CampusStore.claims(this)) {
+            if(existing.itemId.equals(item.id)
+                    && existing.claimantEmail.equalsIgnoreCase(CampusStore.profileEmail(this))
+                    && ("PENDING".equals(existing.status)||"VERIFIED".equals(existing.status))) {
+                toast("Your claim is already waiting for the person who posted this item.");
+                return;
+            }
+        }
         EditText proof=field("Share one detail only the owner would know",InputType.TYPE_CLASS_TEXT|InputType.TYPE_TEXT_FLAG_CAP_SENTENCES|InputType.TYPE_TEXT_FLAG_MULTI_LINE);
         proof.setMinLines(3);proof.setGravity(Gravity.TOP|Gravity.LEFT);
         LinearLayout wrap=column();wrap.setPadding(dp(2),dp(8),dp(2),0);wrap.addView(text("A private clue helps the finder verify it’s yours. Keep it specific.",13,C_INK_SOFT,false));wrap.addView(proof,top(12));
         AlertDialog dialog=new AlertDialog.Builder(this).setTitle("Claim “"+item.title+"”").setView(wrap).setNegativeButton("Go back",(d,w)->{}).setPositiveButton("Send claim",null).create();
         dialog.setOnShowListener(d->dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v->{
             String clue=proof.getText().toString().trim();if(clue.length()<8){proof.setError("Add one specific detail (at least a few words).");return;}
+            for(CampusClaim existing:CampusStore.claims(this)) {
+                if(existing.itemId.equals(item.id)
+                        && existing.claimantEmail.equalsIgnoreCase(CampusStore.profileEmail(this))
+                        && ("PENDING".equals(existing.status)||"VERIFIED".equals(existing.status))) {
+                    toast("Your claim is already waiting for the person who posted this item.");
+                    dialog.dismiss(); showDetail(findItem(item.id)); return;
+                }
+            }
             CampusClaim claim=new CampusClaim();claim.id="claim-"+System.currentTimeMillis();claim.itemId=item.id;claim.claimantName=CampusStore.profileName(this);claim.claimantEmail=CampusStore.profileEmail(this);claim.proof=clue;claim.status="PENDING";claim.createdAt=System.currentTimeMillis();
-            CampusStore.addClaim(this,claim);item.status="CLAIM_PENDING";CampusStore.upsertItem(this,item);dialog.dismiss();toast("Your private claim was sent.");showDetail(item);
+            CampusStore.addClaim(this,claim);dialog.dismiss();toast("Your private claim was sent. The post stays open while its owner reviews claims.");showDetail(item);
         }));dialog.show();
     }
 
@@ -618,6 +688,28 @@ public class MainActivity extends Activity {
 
     private void updateClaimStatus(String id,String status) {
         ArrayList<CampusClaim> all=CampusStore.claims(this);for(CampusClaim c:all)if(c.id.equals(id)){c.status=status;break;}CampusStore.saveClaims(this,all);
+    }
+
+    private void chooseClaimant(CampusItem item,CampusClaim winner) {
+        ArrayList<CampusClaim> all=CampusStore.claims(this);
+        for(CampusClaim claim:all) if(claim.itemId.equals(item.id)) {
+            if(claim.id.equals(winner.id)) claim.status="VERIFIED";
+            else if("PENDING".equals(claim.status)) claim.status="REJECTED";
+        }
+        CampusStore.saveClaims(this,all);
+        item.status="VERIFIED";
+        CampusStore.upsertItem(this,item);
+        toast("You chose "+winner.claimantName+". Other pending claims were declined.");
+        if(currentScreen!=null && "owner_claims".equals(currentScreen.route)) showOwnerClaims(item.id);
+        else showAdmin();
+    }
+
+    private int countClaims(String itemId) {
+        int count=0;for(CampusClaim claim:CampusStore.claims(this))if(claim.itemId.equals(itemId))count++;return count;
+    }
+
+    private int countPendingClaims(String itemId) {
+        int count=0;for(CampusClaim claim:CampusStore.claims(this))if(claim.itemId.equals(itemId)&&"PENDING".equals(claim.status))count++;return count;
     }
 
     private CampusItem findItem(String id) { for(CampusItem item:CampusStore.items(this))if(item.id.equals(id))return item;return null; }
