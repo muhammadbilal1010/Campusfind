@@ -229,13 +229,13 @@ public class MainActivity extends Activity {
         LinearLayout search = searchBar("Search items, places, or clues"); LinearLayout.LayoutParams sp = top(17); page.addView(search, sp);
         search.setOnClickListener(v -> showBrowse(""));
         LinearLayout stats = row(); LinearLayout.LayoutParams stp = top(17); page.addView(stats, stp);
-        int count = countOpen(CampusStore.items(this));
+        ArrayList<CampusItem> items = activeItems(CampusStore.items(this));
+        int count = items.size();
         statTile(stats, String.valueOf(count), "open reports", C_SAGE);
         View stgap = new View(this); stats.addView(stgap, new LinearLayout.LayoutParams(dp(9), 1));
         statTile(stats, String.valueOf(CampusStore.claims(this).size()), "claims in motion", C_CLAY_LIGHT);
 
         sectionHeader("Recently posted", "See all", () -> showBrowse(""));
-        ArrayList<CampusItem> items = sortedItems(CampusStore.items(this));
         if (items.isEmpty()) {
             emptyState("A fresh campus board", "There are no lost or found reports yet. Add the first post to help someone find their way back to it.");
             TextView firstPost = button("Post an item", C_SAGE, C_INK);
@@ -301,7 +301,7 @@ public class MainActivity extends Activity {
         TextView eyebrow = text("THE ONES YOU’RE KEEPING AN EYE ON", 10, C_CLAY, true); eyebrow.setLetterSpacing(.1f); page.addView(eyebrow, top(25));
         TextView title = text("Saved clues", 31, C_INK, true); title.setTypeface(Typeface.create("serif", Typeface.BOLD)); page.addView(title, top(4));
         Set<String> ids = CampusStore.savedIds(this); int count = 0;
-        for (CampusItem item : sortedItems(CampusStore.items(this))) if (ids.contains(item.id)) { page.addView(itemCard(item), top(11)); count++; }
+        for (CampusItem item : activeItems(CampusStore.items(this))) if (ids.contains(item.id)) { page.addView(itemCard(item), top(11)); count++; }
         if (count == 0) {
             LinearLayout empty = panel(C_SAGE, 20); empty.setPadding(dp(18), dp(18), dp(18), dp(18));
             empty.addView(text("Keep a clue close.", 18, C_INK, true));
@@ -501,7 +501,7 @@ public class MainActivity extends Activity {
         TextView eyebrow=text("YOUR FOUND ITEM",10,C_CLAY,true); eyebrow.setLetterSpacing(.1f); page.addView(eyebrow,top(21));
         TextView title=text("Who says it’s theirs?",27,C_INK,true); title.setTypeface(Typeface.create("serif",Typeface.BOLD)); page.addView(title,top(4));
         page.addView(itemCard(item),top(14));
-        page.addView(text("Compare each private clue with what you know. Choosing one person closes the other pending claims.",13,C_INK_SOFT,false),top(12));
+        page.addView(text("Messages from people claiming this item appear here. When you decide who should receive it, mark that claim as claimed and the post will leave public listings.",13,C_INK_SOFT,false),top(12));
         int count=0;
         for(CampusClaim claim:CampusStore.claims(this)) if(claim.itemId.equals(item.id)) {
             page.addView(ownerClaimCard(claim,item),top(10)); count++;
@@ -512,16 +512,19 @@ public class MainActivity extends Activity {
     private LinearLayout ownerClaimCard(CampusClaim claim,CampusItem item) {
         LinearLayout card=panel(C_SURFACE,18);card.setPadding(dp(15),dp(14),dp(15),dp(14));
         card.addView(text(claim.claimantName,17,C_INK,true));
-        card.addView(chip(claim.status.equals("VERIFIED")?"CHOSEN":claim.status.equals("REJECTED")?"DECLINED":claim.status.equals("RETURNED")?"RETURNED":"WAITING FOR YOUR DECISION",true,"VERIFIED".equals(claim.status)),top(8));
+        card.addView(chip(claim.status.equals("VERIFIED")?"APPROVED":claim.status.equals("REJECTED")?"DECLINED":claim.status.equals("RETURNED")?"MARKED AS CLAIMED":"WAITING FOR YOUR DECISION",true,"VERIFIED".equals(claim.status)||"RETURNED".equals(claim.status)),top(8));
         card.addView(text(claim.claimantEmail,12,C_MUTED,false),top(8));
-        card.addView(text("Their private clue",10,C_SAGE_DARK,true),top(11));
-        card.addView(text("“"+claim.proof+"”",14,C_INK_SOFT,false),top(3));
-        if("PENDING".equals(claim.status) && "OPEN".equals(item.status)) {
+        card.addView(text("Message to you",10,C_SAGE_DARK,true),top(11));
+        card.addView(text("“"+claim.message+"”",14,C_INK_SOFT,false),top(3));
+        if(("PENDING".equals(claim.status) && "OPEN".equals(item.status))
+                || ("VERIFIED".equals(claim.status) && "VERIFIED".equals(item.status))) {
             LinearLayout actions=row();card.addView(actions,top(13));
-            TextView choose=button("Choose this person",C_INK,C_WHITE);actions.addView(choose,new LinearLayout.LayoutParams(0,dp(43),1));
-            TextView decline=button("Decline",C_CLAY_LIGHT,C_CLAY);LinearLayout.LayoutParams declineP=new LinearLayout.LayoutParams(dp(88),dp(43));declineP.leftMargin=dp(8);actions.addView(decline,declineP);
-            choose.setOnClickListener(v->chooseClaimant(item,claim));
-            decline.setOnClickListener(v->{updateClaimStatus(claim.id,"REJECTED");toast("Claim declined. The post stays open for other claimants.");showOwnerClaims(item.id);});
+            TextView claimed=button("Mark as claimed",C_INK,C_WHITE);actions.addView(claimed,new LinearLayout.LayoutParams(0,dp(43),1));
+            claimed.setOnClickListener(v->markItemClaimed(item,claim));
+            if("PENDING".equals(claim.status)) {
+                TextView decline=button("Decline",C_CLAY_LIGHT,C_CLAY);LinearLayout.LayoutParams declineP=new LinearLayout.LayoutParams(dp(88),dp(43));declineP.leftMargin=dp(8);actions.addView(decline,declineP);
+                decline.setOnClickListener(v->{updateClaimStatus(claim.id,"REJECTED");toast("Claim declined. The post stays open for other claimants.");showOwnerClaims(item.id);});
+            }
         }
         return card;
     }
@@ -560,18 +563,16 @@ public class MainActivity extends Activity {
         LinearLayout card=panel(C_SURFACE,18); card.setPadding(dp(15),dp(14),dp(15),dp(14));
         String itemName=item==null?"Report no longer available":item.title;
         card.addView(text(itemName,17,C_INK,true));
-        String status=claim.status.equals("VERIFIED")?"OWNERSHIP VERIFIED":claim.status.equals("REJECTED")?"NOT APPROVED":"WAITING FOR REVIEW";
-        card.addView(chip(status,true,claim.status.equals("VERIFIED")),top(8));
+        String status=claim.status.equals("RETURNED")?"POST MARKED AS CLAIMED":claim.status.equals("VERIFIED")?"POSTER APPROVED YOUR CLAIM":claim.status.equals("REJECTED")?"NOT APPROVED":"WAITING FOR THE POSTER";
+        card.addView(chip(status,true,claim.status.equals("VERIFIED")||claim.status.equals("RETURNED")),top(8));
         card.addView(text(adminView ? "From " + claim.claimantName + "  ·  " + claim.claimantEmail : "For " + (item==null?"a found item":item.location),12,C_MUTED,false),top(9));
-        card.addView(text("Private clue: “"+claim.proof+"”",13,C_INK_SOFT,false),top(8));
+        card.addView(text(adminView ? "Message: “"+claim.message+"”" : "Your message: “"+claim.message+"”",13,C_INK_SOFT,false),top(8));
         if(adminView) {
             LinearLayout actions=row(); card.addView(actions,top(12));
             TextView accept=button("Verify ownership",C_INK,C_WHITE); actions.addView(accept,new LinearLayout.LayoutParams(0,dp(42),1));
             TextView reject=button("Decline",C_CLAY_LIGHT,C_CLAY); LinearLayout.LayoutParams rp=new LinearLayout.LayoutParams(dp(86),dp(42));rp.leftMargin=dp(8);actions.addView(reject,rp);
             accept.setOnClickListener(v->{if(item!=null)chooseClaimant(item,claim);else{updateClaimStatus(claim.id,"VERIFIED");showAdmin();}});
             reject.setOnClickListener(v->{updateClaimStatus(claim.id,"REJECTED");showAdmin();});
-        } else if("VERIFIED".equals(claim.status)) {
-            TextView returned=button("I’ve got it back",C_SAGE,C_INK); card.addView(returned,top(12)); returned.setOnClickListener(v->{updateClaimStatus(claim.id,"RETURNED");if(item!=null){item.status="RETURNED";CampusStore.upsertItem(this,item);}showMyClaims();});
         }
         return card;
     }
@@ -592,7 +593,7 @@ public class MainActivity extends Activity {
         where.addView(new IconView(this,"pin",C_SAGE_DARK),new LinearLayout.LayoutParams(dp(14),dp(14)));
         TextView location=text(item.location+"  ·  "+item.date,11,C_MUTED,false); location.setSingleLine(true); location.setEllipsize(android.text.TextUtils.TruncateAt.END);
         LinearLayout.LayoutParams wh=new LinearLayout.LayoutParams(0,-2,1);wh.leftMargin=dp(4);where.addView(location,wh);copy.addView(where,top(7));
-        if("CLAIM_PENDING".equals(item.status)||"VERIFIED".equals(item.status)) copy.addView(chip(statusLabel(item.status),true,item.status.equals("VERIFIED")),top(7));
+        if("CLAIM_PENDING".equals(item.status)||"VERIFIED".equals(item.status)||"RETURNED".equals(item.status)||"CLOSED".equals(item.status)) copy.addView(chip(statusLabel(item.status),true,item.status.equals("VERIFIED")||item.status.equals("RETURNED")),top(7));
         LinearLayout art=panel(colorFor(item.category),15); art.setGravity(Gravity.CENTER);
         art.addView(new IconView(this,iconFor(item.category),C_INK));
         LinearLayout.LayoutParams artp=new LinearLayout.LayoutParams(dp(63),dp(69));artp.leftMargin=dp(11);outer.addView(art,artp);
@@ -636,22 +637,22 @@ public class MainActivity extends Activity {
                 return;
             }
         }
-        EditText proof=field("Share one detail only the owner would know",InputType.TYPE_CLASS_TEXT|InputType.TYPE_TEXT_FLAG_CAP_SENTENCES|InputType.TYPE_TEXT_FLAG_MULTI_LINE);
-        proof.setMinLines(3);proof.setGravity(Gravity.TOP|Gravity.LEFT);
-        LinearLayout wrap=column();wrap.setPadding(dp(2),dp(8),dp(2),0);wrap.addView(text("A private clue helps the finder verify it’s yours. Keep it specific.",13,C_INK_SOFT,false));wrap.addView(proof,top(12));
-        AlertDialog dialog=new AlertDialog.Builder(this).setTitle("Claim “"+item.title+"”").setView(wrap).setNegativeButton("Go back",(d,w)->{}).setPositiveButton("Send claim",null).create();
+        EditText message=field("Write a message to the person who posted this item",InputType.TYPE_CLASS_TEXT|InputType.TYPE_TEXT_FLAG_CAP_SENTENCES|InputType.TYPE_TEXT_FLAG_MULTI_LINE);
+        message.setMinLines(3);message.setGravity(Gravity.TOP|Gravity.LEFT);
+        LinearLayout wrap=column();wrap.setPadding(dp(2),dp(8),dp(2),0);wrap.addView(text("This message goes to the person who posted the found item. Explain why you believe it belongs to you.",13,C_INK_SOFT,false));wrap.addView(message,top(12));
+        AlertDialog dialog=new AlertDialog.Builder(this).setTitle("Message the poster").setView(wrap).setNegativeButton("Go back",(d,w)->{}).setPositiveButton("Send claim",null).create();
         dialog.setOnShowListener(d->dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v->{
-            String clue=proof.getText().toString().trim();if(clue.length()<8){proof.setError("Add one specific detail (at least a few words).");return;}
+            String note=message.getText().toString().trim();if(note.length()<8){message.setError("Write a short message to the poster.");return;}
             for(CampusClaim existing:CampusStore.claims(this)) {
                 if(existing.itemId.equals(item.id)
                         && existing.claimantEmail.equalsIgnoreCase(CampusStore.profileEmail(this))
                         && ("PENDING".equals(existing.status)||"VERIFIED".equals(existing.status))) {
                     toast("Your claim is already waiting for the person who posted this item.");
-                    dialog.dismiss(); showDetail(findItem(item.id)); return;
+                    dialog.dismiss(); CampusItem current=findItem(item.id); if(current!=null)showDetail(current);else showHome(); return;
                 }
             }
-            CampusClaim claim=new CampusClaim();claim.id="claim-"+System.currentTimeMillis();claim.itemId=item.id;claim.claimantName=CampusStore.profileName(this);claim.claimantEmail=CampusStore.profileEmail(this);claim.proof=clue;claim.status="PENDING";claim.createdAt=System.currentTimeMillis();
-            CampusStore.addClaim(this,claim);dialog.dismiss();toast("Your private claim was sent. The post stays open while its owner reviews claims.");showDetail(item);
+            CampusClaim claim=new CampusClaim();claim.id="claim-"+System.currentTimeMillis();claim.itemId=item.id;claim.claimantName=CampusStore.profileName(this);claim.claimantEmail=CampusStore.profileEmail(this);claim.message=note;claim.status="PENDING";claim.createdAt=System.currentTimeMillis();
+            CampusStore.addClaim(this,claim);dialog.dismiss();toast("Your message was sent to the poster.");showDetail(item);
         }));dialog.show();
     }
 
@@ -702,6 +703,19 @@ public class MainActivity extends Activity {
         toast("You chose "+winner.claimantName+". Other pending claims were declined.");
         if(currentScreen!=null && "owner_claims".equals(currentScreen.route)) showOwnerClaims(item.id);
         else showAdmin();
+    }
+
+    private void markItemClaimed(CampusItem item,CampusClaim winner) {
+        ArrayList<CampusClaim> all=CampusStore.claims(this);
+        for(CampusClaim claim:all) if(claim.itemId.equals(item.id)) {
+            if(claim.id.equals(winner.id)) claim.status="RETURNED";
+            else if("PENDING".equals(claim.status)) claim.status="REJECTED";
+        }
+        CampusStore.saveClaims(this,all);
+        item.status="RETURNED";
+        CampusStore.upsertItem(this,item);
+        toast("Marked as claimed. The post is removed from listings.");
+        showOwnerClaims(item.id);
     }
 
     private int countClaims(String itemId) {
@@ -866,10 +880,14 @@ public class MainActivity extends Activity {
     private String firstName(String name) { String n=name==null?"there":name.trim();int i=n.indexOf(' ');return i>0?n.substring(0,i):n; }
     private String initials(String name) { if(name==null||name.trim().isEmpty())return "CF";String[] p=name.trim().split("\\s+");return (p[0].substring(0,1)+(p.length>1?p[p.length-1].substring(0,1):"")).toUpperCase(Locale.ROOT); }
     private boolean isAdmin() { return "admin@campusfind.test".equalsIgnoreCase(CampusStore.profileEmail(this)); }
-    private int countOpen(List<CampusItem> items) { int n=0;for(CampusItem i:items)if(!i.status.equals("CLOSED")&&!i.status.equals("RETURNED"))n++;return n; }
+    private ArrayList<CampusItem> activeItems(ArrayList<CampusItem> items) {
+        ArrayList<CampusItem> active=sortedItems(items);
+        active.removeIf(item->!"OPEN".equals(item.status)&&!"CLAIM_PENDING".equals(item.status));
+        return active;
+    }
     private ArrayList<CampusItem> sortedItems(ArrayList<CampusItem> items) { Collections.sort(items,(a,b)->Long.compare(b.createdAt,a.createdAt));return items; }
     private String statusLabel(String status) {
-        switch(status){case "CLAIM_PENDING":return "CLAIM PENDING";case "VERIFIED":return "VERIFIED";case "RETURNED":return "RETURNED";case "CLOSED":return "CLOSED";default:return "OPEN";}
+        switch(status){case "CLAIM_PENDING":return "CLAIM PENDING";case "VERIFIED":return "CLAIM APPROVED";case "RETURNED":return "CLAIMED";case "CLOSED":return "CLOSED";default:return "OPEN";}
     }
     private CampusItem selectedItem(String id) { return findItem(id); }
     private int colorFor(String category) {
