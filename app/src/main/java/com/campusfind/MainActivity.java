@@ -235,6 +235,12 @@ public class MainActivity extends Activity {
 
         sectionHeader("Recently posted", "See all", () -> showBrowse(""));
         ArrayList<CampusItem> items = sortedItems(CampusStore.items(this));
+        if (items.isEmpty()) {
+            emptyState("A fresh campus board", "There are no lost or found reports yet. Add the first post to help someone find their way back to it.");
+            TextView firstPost = button("Post an item", C_SAGE, C_INK);
+            page.addView(firstPost, top(9));
+            firstPost.setOnClickListener(v -> showReport("LOST"));
+        }
         int shown = Math.min(4, items.size());
         for (int i = 0; i < shown; i++) page.addView(itemCard(items.get(i)), top(10));
         bottomNote();
@@ -346,6 +352,11 @@ public class MainActivity extends Activity {
         TextView save = button(CampusStore.savedIds(this).contains(item.id) ? "Saved" : "Save", C_SAGE, C_INK);
         LinearLayout.LayoutParams sv = new LinearLayout.LayoutParams(dp(94), dp(50)); sv.leftMargin = dp(9); actions.addView(save, sv);
         save.setOnClickListener(v -> { CampusStore.toggleSaved(this, item.id); showDetail(item); });
+        if (item.ownerEmail.equalsIgnoreCase(CampusStore.profileEmail(this))) {
+            TextView remove = button("Remove my post", C_CLAY_LIGHT, C_CLAY);
+            page.addView(remove, top(13));
+            remove.setOnClickListener(v -> confirmRemovePost(item, this::returnAfterRemovingPost));
+        }
         TextView privacy = text("Your details stay private while the report is open. Share one specific clue in a claim so the finder can help verify ownership.", 11, C_MUTED, false);
         privacy.setGravity(Gravity.CENTER); privacy.setLineSpacing(dp(3), 1f); page.addView(privacy, top(14));
     }
@@ -454,6 +465,8 @@ public class MainActivity extends Activity {
                 TextView close=button("Mark as returned / close",C_SAGE,C_INK); wrap.addView(close,top(6));
                 close.setOnClickListener(v->{item.status="RETURNED"; CampusStore.upsertItem(this,item); toast("Report marked returned."); showMyReports();});
             }
+            TextView remove=button("Remove post",C_CLAY_LIGHT,C_CLAY);wrap.addView(remove,top(6));
+            remove.setOnClickListener(v->confirmRemovePost(item,()->showMyReports()));
             page.addView(wrap); count++;
         }
         if(count==0) emptyState("No reports yet", "When you post a lost or found item, it’ll show up here.");
@@ -580,6 +593,27 @@ public class MainActivity extends Activity {
             String n=name.getText().toString().trim(),e=email.getText().toString().trim().toLowerCase(Locale.ROOT);
             if(n.length()>1&&e.contains("@")){CampusStore.saveProfile(this,n,e);showProfile();}else toast("Please check your name and email.");
         }).show();
+    }
+
+    private void confirmRemovePost(CampusItem item, Runnable onRemoved) {
+        new AlertDialog.Builder(this)
+                .setTitle("Remove this post?")
+                .setMessage("It will be removed from the campus board, saved items, and claim list. You can’t undo this.")
+                .setNegativeButton("Keep post", (dialog, which) -> { })
+                .setPositiveButton("Remove post", (dialog, which) -> {
+                    boolean removed = CampusStore.deleteItem(this, item.id, CampusStore.profileEmail(this));
+                    if (removed) {
+                        toast("Post removed from CampusFind.");
+                        onRemoved.run();
+                    } else {
+                        toast("Only the person who posted this item can remove it.");
+                    }
+                })
+                .show();
+    }
+
+    private void returnAfterRemovingPost() {
+        if (screenHistory.isEmpty()) showHome(); else navigateBack();
     }
 
     private void updateClaimStatus(String id,String status) {

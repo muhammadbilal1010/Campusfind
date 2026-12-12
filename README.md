@@ -8,7 +8,7 @@ CampusFind is a Java Android prototype for reporting, finding, and returning ite
 2. Let Gradle sync, then run the `app` configuration on an emulator or Android phone.
 3. The project targets Android API 34 and uses Java 11 language features.
 
-The home feed is preloaded with sample campus listings. Create a profile with any valid email to try the student flow. Use `admin@campusfind.test` to preview the local admin review screen.
+The home feed starts empty so only items submitted by users appear. Create a profile with any valid email to try the student flow. Use `admin@campusfind.test` to preview the local admin review screen.
 
 ## What works in this prototype
 
