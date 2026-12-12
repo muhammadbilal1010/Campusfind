@@ -1,4 +1,4 @@
-//campus store
+//campus store ok
 package com.campusfind;
 
 import android.content.Context;
