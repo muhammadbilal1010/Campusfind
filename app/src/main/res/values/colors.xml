@@ -1,0 +1,14 @@
+<resources>
+    <color name="ink">#183B37</color>
+    <color name="ink_soft">#46615B</color>
+    <color name="paper">#F6F4EE</color>
+    <color name="surface">#FFFEFA</color>
+    <color name="line">#E5E4DB</color>
+    <color name="sage">#DCE9DC</color>
+    <color name="sage_dark">#69836F</color>
+    <color name="clay">#C96C4B</color>
+    <color name="clay_light">#F5E3D9</color>
+    <color name="gold">#D9AC61</color>
+    <color name="muted">#858A80</color>
+    <color name="white">#FFFFFF</color>
+</resources>
