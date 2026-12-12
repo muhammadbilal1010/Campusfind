@@ -1,0 +1,816 @@
+package com.campusfind;
+
+import android.app.Activity;
+import android.app.AlertDialog;
+import android.app.DatePickerDialog;
+import android.content.Intent;
+import android.graphics.Canvas;
+import android.graphics.Color;
+import android.graphics.Paint;
+import android.graphics.Path;
+import android.graphics.Typeface;
+import android.graphics.drawable.GradientDrawable;
+import android.net.Uri;
+import android.os.Build;
+import android.os.Bundle;
+import android.text.InputType;
+import android.view.Gravity;
+import android.view.View;
+import android.view.inputmethod.EditorInfo;
+import android.widget.EditText;
+import android.widget.FrameLayout;
+import android.widget.ImageView;
+import android.widget.HorizontalScrollView;
+import android.widget.LinearLayout;
+import android.widget.ScrollView;
+import android.widget.TextView;
+import android.widget.Toast;
+import android.window.OnBackInvokedDispatcher;
+
+import java.util.ArrayDeque;
+import java.util.ArrayList;
+import java.util.Calendar;
+import java.util.Collections;
+import java.util.Comparator;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Locale;
+import java.util.Set;
+
+public class MainActivity extends Activity {
+    private static final int C_INK = Color.rgb(24, 59, 55);
+    private static final int C_INK_SOFT = Color.rgb(70, 97, 91);
+    private static final int C_PAPER = Color.rgb(246, 244, 238);
+    private static final int C_SURFACE = Color.rgb(255, 254, 250);
+    private static final int C_LINE = Color.rgb(229, 228, 219);
+    private static final int C_SAGE = Color.rgb(220, 233, 220);
+    private static final int C_SAGE_DARK = Color.rgb(105, 131, 111);
+    private static final int C_CLAY = Color.rgb(201, 108, 75);
+    private static final int C_CLAY_LIGHT = Color.rgb(245, 227, 217);
+    private static final int C_GOLD = Color.rgb(217, 172, 97);
+    private static final int C_MUTED = Color.rgb(133, 138, 128);
+    private static final int C_WHITE = Color.WHITE;
+
+    private LinearLayout root;
+    private LinearLayout page;
+    private String activeTab = "home";
+    private String browseQuery = "";
+    private String categoryFilter = "Everything";
+    private String typeFilter = "All";
+    private CampusItem selectedItem;
+    private Uri reportPhoto;
+    private TextView photoLabel;
+    private String reportDate;
+    private final ArrayDeque<ScreenState> screenHistory = new ArrayDeque<>();
+    private ScreenState currentScreen;
+    private boolean restoringScreen;
+
+    private static final class ScreenState {
+        final String route;
+        final String argument;
+
+        ScreenState(String route, String argument) {
+            this.route = route;
+            this.argument = argument == null ? "" : argument;
+        }
+
+        boolean samePage(ScreenState other) {
+            return route.equals(other.route)
+                    && (!route.equals("detail") || argument.equals(other.argument));
+        }
+    }
+
+    @Override public void onCreate(Bundle state) {
+        super.onCreate(state);
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            getOnBackInvokedDispatcher().registerOnBackInvokedCallback(
+                    OnBackInvokedDispatcher.PRIORITY_DEFAULT, this::handleBackPressed);
+        }
+        getWindow().setStatusBarColor(C_PAPER);
+        getWindow().setNavigationBarColor(C_PAPER);
+        getWindow().getDecorView().setSystemUiVisibility(View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR | View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR);
+        CampusStore.items(this);
+        if (CampusStore.profileEmail(this).isEmpty()) showWelcome(); else showHome();
+    }
+
+    @Override @SuppressWarnings("deprecation") public void onBackPressed() {
+        handleBackPressed();
+    }
+
+    private void handleBackPressed() {
+        if (screenHistory.isEmpty()) {
+            super.onBackPressed();
+            return;
+        }
+        ScreenState previous = screenHistory.pop();
+        restoringScreen = true;
+        try {
+            switch (previous.route) {
+                case "welcome": showWelcome(); break;
+                case "home": showHome(); break;
+                case "browse": showBrowse(previous.argument); break;
+                case "saved": showSaved(); break;
+                case "profile": showProfile(); break;
+                case "detail":
+                    CampusItem item = findItem(previous.argument);
+                    if (item == null) showHome(); else showDetail(item);
+                    break;
+                case "report": showReport(previous.argument); break;
+                case "my_reports": showMyReports(); break;
+                case "my_claims": showMyClaims(); break;
+                case "admin": showAdmin(); break;
+                default: showHome(); break;
+            }
+        } finally {
+            restoringScreen = false;
+        }
+    }
+
+    private void navigateBack() {
+        handleBackPressed();
+    }
+
+    private void enterScreen(String route, String argument) {
+        ScreenState next = new ScreenState(route, argument);
+        if (!restoringScreen && currentScreen != null && !currentScreen.samePage(next)) {
+            screenHistory.push(currentScreen);
+        }
+        currentScreen = next;
+    }
+
+    private void resetScreenHistory() {
+        screenHistory.clear();
+        currentScreen = null;
+    }
+
+    private void startPage(boolean bottomNav, String navSelection) {
+        activeTab = navSelection;
+        root = new LinearLayout(this); root.setOrientation(LinearLayout.VERTICAL); root.setBackgroundColor(C_PAPER);
+        root.setFitsSystemWindows(false);
+        root.setOnApplyWindowInsetsListener((view, insets) -> {
+            view.setPadding(0, insets.getSystemWindowInsetTop(), 0, insets.getSystemWindowInsetBottom());
+            return insets;
+        });
+        ScrollView scroll = new ScrollView(this); scroll.setFillViewport(false); scroll.setClipToPadding(false);
+        page = new LinearLayout(this); page.setOrientation(LinearLayout.VERTICAL);
+        page.setPadding(dp(22), dp(14), dp(22), dp(bottomNav ? 24 : 32));
+        scroll.addView(page, new ScrollView.LayoutParams(-1, -2));
+        root.addView(scroll, new LinearLayout.LayoutParams(-1, 0, 1));
+        if (bottomNav) root.addView(makeBottomNav(navSelection));
+        setContentView(R.layout.activity_main);
+        FrameLayout host=findViewById(R.id.screen_host);
+        host.addView(root,new FrameLayout.LayoutParams(-1,-1));
+    }
+
+    private void showWelcome() {
+        enterScreen("welcome", "");
+        startPage(false, "");
+        View spacer = new View(this); page.addView(spacer, new LinearLayout.LayoutParams(1, dp(35)));
+        LinearLayout logo = row(); logo.setGravity(Gravity.CENTER_VERTICAL);
+        logo.addView(new BrandMark(this), new LinearLayout.LayoutParams(dp(42), dp(42)));
+        TextView brand = text("CAMPUSFIND", 13, C_INK, true); brand.setLetterSpacing(.13f);
+        LinearLayout word = column(); word.setPadding(dp(11), 0, 0, 0); word.addView(brand); word.addView(text("A better way back", 12, C_MUTED, false));
+        logo.addView(word); page.addView(logo);
+        View air = new View(this); page.addView(air, new LinearLayout.LayoutParams(1, dp(58)));
+        TextView eyebrow = text("MADE FOR THE CAMPUS COMMUNITY", 10, C_CLAY, true); eyebrow.setLetterSpacing(.12f); page.addView(eyebrow);
+        TextView headline = text("Lost something?\nYou’re in the right place.", 34, C_INK, true);
+        headline.setTypeface(Typeface.create("serif", Typeface.BOLD)); headline.setLineSpacing(dp(2), 1f);
+        LinearLayout.LayoutParams hp = new LinearLayout.LayoutParams(-1, -2); hp.topMargin = dp(12); page.addView(headline, hp);
+        TextView intro = text("A little campus help goes a long way. Join your university community to post, search, and return the things that matter.", 15, C_INK_SOFT, false);
+        intro.setLineSpacing(dp(4), 1f); LinearLayout.LayoutParams ip = new LinearLayout.LayoutParams(-1, -2); ip.topMargin = dp(14); ip.bottomMargin = dp(26); page.addView(intro, ip);
+
+        LinearLayout form = panel(C_SURFACE, 24); form.setPadding(dp(19), dp(20), dp(19), dp(18)); page.addView(form);
+        form.addView(text("Let’s get you started", 18, C_INK, true));
+        form.addView(text("Use your campus email to make a local demo profile.", 13, C_MUTED, false), top(4));
+        EditText name = field("Your name", InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_CAP_WORDS);
+        EditText email = field("University email", InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_EMAIL_ADDRESS);
+        form.addView(name, top(18)); form.addView(email, top(10));
+        TextView join = button("Continue to CampusFind", C_INK, C_WHITE);
+        LinearLayout.LayoutParams jp = top(15); form.addView(join, jp);
+        join.setOnClickListener(v -> {
+            String n = name.getText().toString().trim(), e = email.getText().toString().trim().toLowerCase(Locale.ROOT);
+            if (n.length() < 2 || !e.contains("@") || !e.contains(".")) { toast("Add your name and a valid email to continue."); return; }
+            CampusStore.saveProfile(this, n, e); resetScreenHistory(); showHome();
+        });
+        TextView local = text("Prototype profile stays on this device. Firebase sign-in can be connected for a shared release.", 11, C_MUTED, false);
+        local.setGravity(Gravity.CENTER); local.setLineSpacing(dp(3), 1f); LinearLayout.LayoutParams lp = top(14); form.addView(local, lp);
+        TextView adminHint = text("Admin preview: admin@campusfind.test", 11, C_SAGE_DARK, true); adminHint.setGravity(Gravity.CENTER);
+        form.addView(adminHint, top(8));
+    }
+
+    private void showHome() {
+        enterScreen("home", "");
+        startPage(true, "home");
+        addMasthead("home");
+        String name = firstName(CampusStore.profileName(this));
+        TextView eyebrow = text(todayLabel().toUpperCase(Locale.ROOT) + "  ·  CAMPUS COMMUNITY", 10, C_CLAY, true); eyebrow.setLetterSpacing(.10f);
+        LinearLayout.LayoutParams ep = top(25); page.addView(eyebrow, ep);
+        TextView hello = text(dayGreeting()+",\n" + name + ".", 31, C_INK, true); hello.setTypeface(Typeface.create("serif", Typeface.BOLD));
+        hello.setLineSpacing(0, 1f); page.addView(hello, top(6));
+        TextView sub = text("Small things have a way of finding their way home.", 13, C_INK_SOFT, false); page.addView(sub, top(5));
+
+        LinearLayout hero = panel(C_INK, 22); hero.setPadding(dp(19), dp(18), dp(18), dp(17)); LinearLayout.LayoutParams heroP = top(21); page.addView(hero, heroP);
+        LinearLayout heroTop = row(); heroTop.setGravity(Gravity.CENTER_VERTICAL);
+        LinearLayout hcopy = column(); hcopy.addView(text("A KIND CAMPUS\nIS A FINDING CAMPUS", 10, Color.rgb(189, 211, 192), true));
+        TextView heroTitle = text("Help something\nfind its way back.", 21, C_WHITE, true); heroTitle.setTypeface(Typeface.create("serif", Typeface.BOLD));
+        hcopy.addView(heroTitle, top(7)); heroTop.addView(hcopy, new LinearLayout.LayoutParams(0, -2, 1));
+        LinearLayout medallion = panel(Color.rgb(51, 83, 73), 48); medallion.setGravity(Gravity.CENTER);
+        medallion.addView(new IconView(this, "spark", Color.rgb(237, 203, 139)));
+        heroTop.addView(medallion, new LinearLayout.LayoutParams(dp(58), dp(58))); hero.addView(heroTop);
+        LinearLayout actionRow = row(); LinearLayout.LayoutParams ar = top(18); hero.addView(actionRow, ar);
+        LinearLayout reportLost = smallAction("I lost something", C_WHITE, C_INK, "arrow");
+        LinearLayout reportFound = smallAction("I found something", Color.rgb(73, 104, 89), C_WHITE, "plus");
+        actionRow.addView(reportLost, new LinearLayout.LayoutParams(0, dp(43), 1));
+        View gap = new View(this); actionRow.addView(gap, new LinearLayout.LayoutParams(dp(9), 1));
+        actionRow.addView(reportFound, new LinearLayout.LayoutParams(0, dp(43), 1));
+        reportLost.setOnClickListener(v -> showReport("LOST")); reportFound.setOnClickListener(v -> showReport("FOUND"));
+
+        LinearLayout search = searchBar("Search items, places, or clues"); LinearLayout.LayoutParams sp = top(17); page.addView(search, sp);
+        search.setOnClickListener(v -> showBrowse(""));
+        LinearLayout stats = row(); LinearLayout.LayoutParams stp = top(17); page.addView(stats, stp);
+        int count = countOpen(CampusStore.items(this));
+        statTile(stats, String.valueOf(count), "open reports", C_SAGE);
+        View stgap = new View(this); stats.addView(stgap, new LinearLayout.LayoutParams(dp(9), 1));
+        statTile(stats, String.valueOf(CampusStore.claims(this).size()), "claims in motion", C_CLAY_LIGHT);
+
+        sectionHeader("Recently posted", "See all", () -> showBrowse(""));
+        ArrayList<CampusItem> items = sortedItems(CampusStore.items(this));
+        int shown = Math.min(4, items.size());
+        for (int i = 0; i < shown; i++) page.addView(itemCard(items.get(i)), top(10));
+        bottomNote();
+    }
+
+    private void showBrowse(String query) {
+        enterScreen("browse", query);
+        browseQuery = query;
+        startPage(true, "search"); addMasthead("search");
+        TextView eyebrow = text("TAKE A CLOSER LOOK", 10, C_CLAY, true); eyebrow.setLetterSpacing(.12f); page.addView(eyebrow, top(25));
+        TextView heading = text("Find a clue.", 31, C_INK, true); heading.setTypeface(Typeface.create("serif", Typeface.BOLD)); page.addView(heading, top(4));
+        TextView desc = text("Search by the item, the place, or one small detail.", 13, C_INK_SOFT, false); page.addView(desc, top(4));
+        LinearLayout inputRow = row(); inputRow.setGravity(Gravity.CENTER_VERTICAL);
+        EditText search = field("Try “blue bottle” or “library”", InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_CAP_SENTENCES);
+        search.setText(query); inputRow.addView(search, new LinearLayout.LayoutParams(0, dp(50), 1));
+        TextView go = button("Search", C_INK, C_WHITE); LinearLayout.LayoutParams gp = new LinearLayout.LayoutParams(dp(80), dp(50)); gp.leftMargin = dp(8); inputRow.addView(go, gp);
+        page.addView(inputRow, top(17));
+        TextView catLabel = text("BROWSE BY", 10, C_MUTED, true); catLabel.setLetterSpacing(.1f); page.addView(catLabel, top(22));
+        addCategoryChips();
+        LinearLayout typeRow = row(); typeRow.setGravity(Gravity.CENTER_VERTICAL);
+        for (String t : new String[]{"All", "Lost", "Found"}) {
+            TextView chip = chip(t, typeFilter.equals(t), false); LinearLayout.LayoutParams cp = new LinearLayout.LayoutParams(-2, dp(34)); cp.rightMargin = dp(7); typeRow.addView(chip, cp);
+            chip.setOnClickListener(v -> { typeFilter = t; showBrowse(search.getText().toString().trim()); });
+        }
+        page.addView(typeRow, top(14));
+        TextView resultsLabel = text("OPEN REPORTS", 10, C_MUTED, true); resultsLabel.setLetterSpacing(.1f); page.addView(resultsLabel, top(20));
+        LinearLayout results = column(); page.addView(results, top(5));
+        go.setOnClickListener(v -> { browseQuery = search.getText().toString().trim(); showBrowse(browseQuery); });
+        search.setOnEditorActionListener((v, action, event) -> { if (action == EditorInfo.IME_ACTION_SEARCH || action == EditorInfo.IME_ACTION_DONE) { go.performClick(); return true; } return false; });
+        showBrowseResults(results, query);
+    }
+
+    private void showBrowseResults(LinearLayout results, String query) {
+        results.removeAllViews();
+        ArrayList<CampusItem> items = sortedItems(CampusStore.items(this));
+        Set<String> saved = CampusStore.savedIds(this); String q = query.toLowerCase(Locale.ROOT).trim(); int count = 0;
+        for (CampusItem item : items) {
+            if (!"OPEN".equals(item.status) && !"CLAIM_PENDING".equals(item.status)) continue;
+            if (!typeFilter.equals("All") && !item.type.equalsIgnoreCase(typeFilter)) continue;
+            if (!categoryFilter.equals("Everything") && !item.category.equals(categoryFilter)) continue;
+            String searchable = (item.title + " " + item.category + " " + item.description + " " + item.location).toLowerCase(Locale.ROOT);
+            boolean queryMatches=true;
+            if (!q.isEmpty()) for(String token:q.split("\\s+")) if(!searchable.contains(token)){queryMatches=false;break;}
+            if(!queryMatches)continue;
+            results.addView(itemCard(item), top(9)); count++;
+        }
+        if (count == 0) {
+            LinearLayout empty = panel(C_SURFACE, 18); empty.setPadding(dp(17), dp(18), dp(17), dp(18));
+            empty.addView(text("Nothing here yet", 17, C_INK, true));
+            empty.addView(text("Try a broader search or clear one of the filters.", 13, C_MUTED, false), top(5)); results.addView(empty, top(8));
+        }
+    }
+
+    private void showSaved() {
+        enterScreen("saved", "");
+        startPage(true, "saved"); addMasthead("saved");
+        TextView eyebrow = text("THE ONES YOU’RE KEEPING AN EYE ON", 10, C_CLAY, true); eyebrow.setLetterSpacing(.1f); page.addView(eyebrow, top(25));
+        TextView title = text("Saved clues", 31, C_INK, true); title.setTypeface(Typeface.create("serif", Typeface.BOLD)); page.addView(title, top(4));
+        Set<String> ids = CampusStore.savedIds(this); int count = 0;
+        for (CampusItem item : sortedItems(CampusStore.items(this))) if (ids.contains(item.id)) { page.addView(itemCard(item), top(11)); count++; }
+        if (count == 0) {
+            LinearLayout empty = panel(C_SAGE, 20); empty.setPadding(dp(18), dp(18), dp(18), dp(18));
+            empty.addView(text("Keep a clue close.", 18, C_INK, true));
+            empty.addView(text("Tap the bookmark on a report and it’ll be waiting here.", 13, C_INK_SOFT, false), top(7));
+            page.addView(empty, top(18));
+        }
+    }
+
+    private void showDetail(CampusItem item) {
+        enterScreen("detail", item.id);
+        selectedItem = item;
+        startPage(false, ""); addBackMasthead("Report details", this::navigateBack);
+        LinearLayout art = panel(colorFor(item.category), 24); art.setGravity(Gravity.CENTER); art.setMinimumHeight(dp(176));
+        art.addView(new IconView(this, iconFor(item.category), C_INK)); page.addView(art, top(16));
+        LinearLayout tags = row(); tags.setGravity(Gravity.CENTER_VERTICAL); LinearLayout.LayoutParams tp = top(16); page.addView(tags, tp);
+        TextView kind = chip(item.type.equals("FOUND") ? "FOUND ON CAMPUS" : "LOST ON CAMPUS", true, item.type.equals("FOUND")); tags.addView(kind);
+        tags.addView(text("  ·  " + item.date, 12, C_MUTED, false));
+        TextView title = text(item.title, 29, C_INK, true); title.setTypeface(Typeface.create("serif", Typeface.BOLD)); page.addView(title, top(8));
+        TextView category = text(item.category, 13, C_SAGE_DARK, true); page.addView(category, top(3));
+
+        LinearLayout info = panel(C_SURFACE, 18); info.setPadding(dp(16), dp(16), dp(16), dp(16)); page.addView(info, top(17));
+        info.addView(infoLine("pin", "Last seen around", item.location));
+        View div = new View(this); div.setBackgroundColor(C_LINE); LinearLayout.LayoutParams divp = top(13); divp.height=dp(1); divp.bottomMargin=dp(13); info.addView(div,divp);
+        info.addView(infoLine("clock", "Posted by", item.ownerName));
+        TextView description = text(item.description.isEmpty() ? "No extra details were added." : item.description, 14, C_INK_SOFT, false);
+        description.setLineSpacing(dp(4), 1f); page.addView(description, top(18));
+        if (!item.imageUri.isEmpty()) {
+            ImageView photo = new ImageView(this); photo.setScaleType(ImageView.ScaleType.CENTER_CROP);
+            try { photo.setImageURI(Uri.parse(item.imageUri)); } catch (Exception ignored) { }
+            LinearLayout.LayoutParams ph = top(14); ph.height = dp(210); page.addView(photo, ph);
+        }
+
+        if (item.type.equals("LOST")) {
+            List<CampusItem> matches = possibleMatches(item);
+            if (!matches.isEmpty()) {
+                TextView matchTitle = text("A couple of nearby clues", 18, C_INK, true); page.addView(matchTitle, top(22));
+                page.addView(text("Based on similar details and campus locations.", 12, C_MUTED, false), top(3));
+                int n = Math.min(2, matches.size()); for (int i=0;i<n;i++) page.addView(itemCard(matches.get(i)), top(9));
+            }
+        }
+        LinearLayout actions = row(); actions.setGravity(Gravity.CENTER_VERTICAL); LinearLayout.LayoutParams ap = top(22); page.addView(actions, ap);
+        if (item.type.equals("FOUND") && !item.ownerEmail.equalsIgnoreCase(CampusStore.profileEmail(this)) && "OPEN".equals(item.status)) {
+            TextView claim = button("This might be mine", C_INK, C_WHITE); actions.addView(claim, new LinearLayout.LayoutParams(0, dp(50), 1)); claim.setOnClickListener(v -> claimItem(item));
+        } else if (item.type.equals("LOST")) {
+            TextView own = button("Update my report", C_INK, C_WHITE); actions.addView(own, new LinearLayout.LayoutParams(0, dp(50), 1)); own.setOnClickListener(v -> toast("Report updates are available from your profile."));
+        } else {
+            TextView state = button(statusLabel(item.status), C_SAGE_DARK, C_WHITE); actions.addView(state, new LinearLayout.LayoutParams(0, dp(50), 1));
+        }
+        TextView save = button(CampusStore.savedIds(this).contains(item.id) ? "Saved" : "Save", C_SAGE, C_INK);
+        LinearLayout.LayoutParams sv = new LinearLayout.LayoutParams(dp(94), dp(50)); sv.leftMargin = dp(9); actions.addView(save, sv);
+        save.setOnClickListener(v -> { CampusStore.toggleSaved(this, item.id); showDetail(item); });
+        TextView privacy = text("Your details stay private while the report is open. Share one specific clue in a claim so the finder can help verify ownership.", 11, C_MUTED, false);
+        privacy.setGravity(Gravity.CENTER); privacy.setLineSpacing(dp(3), 1f); page.addView(privacy, top(14));
+    }
+
+    private void showReport(String initialType) {
+        enterScreen("report", initialType);
+        reportPhoto = null; reportDate = CampusStore.today();
+        startPage(false, ""); addBackMasthead("New report", this::navigateBack);
+        TextView eyebrow = text("A FEW DETAILS HELP A LOT", 10, C_CLAY, true); eyebrow.setLetterSpacing(.12f); page.addView(eyebrow, top(21));
+        TextView heading = text("Let’s get it\non the map.", 29, C_INK, true); heading.setTypeface(Typeface.create("serif", Typeface.BOLD)); page.addView(heading, top(5));
+        TextView note = text("Keep one identifying detail private for verification.", 12, C_INK_SOFT, false); page.addView(note, top(5));
+
+        final String[] reportType = {initialType};
+        LinearLayout toggle = panel(C_LINE, 15); toggle.setPadding(dp(4), dp(4), dp(4), dp(4)); LinearLayout.LayoutParams tglp = top(19); page.addView(toggle, tglp);
+        TextView lostTab = text("I lost something", 13, C_INK, true); lostTab.setGravity(Gravity.CENTER);
+        TextView foundTab = text("I found something", 13, C_INK, true); foundTab.setGravity(Gravity.CENTER);
+        LinearLayout.LayoutParams half = new LinearLayout.LayoutParams(0, dp(41), 1); toggle.addView(lostTab, half); toggle.addView(foundTab, new LinearLayout.LayoutParams(0, dp(41), 1));
+        Runnable updateToggle = () -> {
+            lostTab.setBackground(shape(reportType[0].equals("LOST") ? C_SURFACE : C_LINE, 12));
+            foundTab.setBackground(shape(reportType[0].equals("FOUND") ? C_SURFACE : C_LINE, 12));
+            lostTab.setTextColor(reportType[0].equals("LOST") ? C_INK : C_MUTED); foundTab.setTextColor(reportType[0].equals("FOUND") ? C_INK : C_MUTED);
+        };
+        updateToggle.run(); lostTab.setOnClickListener(v -> { reportType[0]="LOST"; updateToggle.run(); });
+        foundTab.setOnClickListener(v -> { reportType[0]="FOUND"; updateToggle.run(); });
+
+        EditText title = field("What are we looking for?", InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_CAP_SENTENCES);
+        page.addView(formLabel("ITEM NAME"), top(20)); page.addView(title, top(7));
+        page.addView(formLabel("CATEGORY"), top(17));
+        final String[] category = {"Electronics"};
+        HorizontalScrollView catScroll = new HorizontalScrollView(this); catScroll.setHorizontalScrollBarEnabled(false);
+        LinearLayout categories = row(); categories.setGravity(Gravity.CENTER_VERTICAL); catScroll.addView(categories);
+        final ArrayList<TextView> catButtons = new ArrayList<>();
+        String[] choices = {"Campus ID", "Electronics", "Keys", "Wallets", "Bags", "Books & notes", "Bottles", "Accessories", "Other"};
+        for (String c : choices) {
+            TextView chip = chip(c, c.equals(category[0]), false); LinearLayout.LayoutParams cp = new LinearLayout.LayoutParams(-2, dp(34)); cp.rightMargin=dp(7); cp.bottomMargin=dp(7); categories.addView(chip, cp); catButtons.add(chip);
+            chip.setOnClickListener(v -> { category[0] = c; for(int i=0;i<choices.length;i++) styleChip(catButtons.get(i), choices[i].equals(c), false); });
+        }
+        page.addView(catScroll, top(7));
+
+        EditText location = field("Building, room, or campus landmark", InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_CAP_SENTENCES);
+        page.addView(formLabel("WHERE WAS IT?"), top(11)); page.addView(location, top(7));
+        TextView date = button("◷   " + reportDate, C_SURFACE, C_INK_SOFT); date.setGravity(Gravity.CENTER_VERTICAL | Gravity.LEFT); date.setPadding(dp(15),0,dp(15),0);
+        page.addView(formLabel("WHEN?"), top(17)); page.addView(date, top(7)); date.setOnClickListener(v -> pickDate(date));
+        EditText description = field("Color, brand, a nearby landmark — anything that helps.", InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_CAP_SENTENCES | InputType.TYPE_TEXT_FLAG_MULTI_LINE);
+        description.setGravity(Gravity.TOP | Gravity.LEFT); description.setMinLines(3); description.setMaxLines(5);
+        page.addView(formLabel("A FEW MORE DETAILS"), top(17)); page.addView(description, top(7));
+        photoLabel = button("＋   Add a photo (optional)", C_SAGE, C_INK); page.addView(photoLabel, top(13)); photoLabel.setOnClickListener(v -> choosePhoto());
+        TextView privacy = text("If it’s a found item, leave one identifying feature out of the public description. The owner can share it privately in a claim.", 11, C_MUTED, false);
+        privacy.setLineSpacing(dp(3), 1f); page.addView(privacy, top(13));
+        TextView submit = button("Post report", C_INK, C_WHITE); page.addView(submit, top(18));
+        submit.setOnClickListener(v -> {
+            String name = title.getText().toString().trim(), place = location.getText().toString().trim();
+            if (name.length()<3 || place.length()<2) { toast("Add an item name and a campus location first."); return; }
+            CampusItem item = new CampusItem(); item.id="item-"+System.currentTimeMillis(); item.type=reportType[0];
+            item.title=name; item.category=category[0]; item.location=place; item.date=reportDate;
+            item.description=description.getText().toString().trim(); item.ownerName=CampusStore.profileName(this);
+            item.ownerEmail=CampusStore.profileEmail(this); item.status="OPEN"; item.createdAt=System.currentTimeMillis();
+            item.imageUri=reportPhoto == null ? "" : reportPhoto.toString();
+            CampusStore.upsertItem(this, item); toast("Your report is on the campus board.");
+            screenHistory.clear(); currentScreen = new ScreenState("home", ""); showDetail(item);
+        });
+    }
+
+    private void showProfile() {
+        enterScreen("profile", "");
+        startPage(true, "profile"); addMasthead("profile");
+        TextView eyebrow = text("YOUR CORNER OF CAMPUS", 10, C_CLAY, true); eyebrow.setLetterSpacing(.11f); page.addView(eyebrow, top(24));
+        TextView title = text("A familiar face.", 29, C_INK, true); title.setTypeface(Typeface.create("serif", Typeface.BOLD)); page.addView(title, top(4));
+        LinearLayout profile = panel(C_INK, 22); profile.setPadding(dp(18), dp(19), dp(18), dp(19)); LinearLayout.LayoutParams pp = top(16); page.addView(profile, pp);
+        LinearLayout row = row(); row.setGravity(Gravity.CENTER_VERTICAL);
+        TextView initials = text(initials(CampusStore.profileName(this)), 18, C_INK, true); initials.setGravity(Gravity.CENTER);
+        initials.setBackground(shape(C_SAGE, 40)); row.addView(initials, new LinearLayout.LayoutParams(dp(53), dp(53)));
+        LinearLayout identity = column(); identity.setPadding(dp(12),0,0,0);
+        identity.addView(text(CampusStore.profileName(this), 18, C_WHITE, true));
+        identity.addView(text(CampusStore.profileEmail(this), 12, Color.rgb(194, 211, 194), false), top(4));
+        row.addView(identity, new LinearLayout.LayoutParams(0,-2,1));
+        TextView edit = button("Edit", Color.rgb(51, 83, 73), C_WHITE); row.addView(edit, new LinearLayout.LayoutParams(dp(59),dp(36)));
+        edit.setOnClickListener(v -> editProfile()); profile.addView(row);
+        profile.addView(text("ON-DEVICE PROTOTYPE", 9, Color.rgb(194, 211, 194), true), top(17));
+
+        int myReports=0, myClaims=0;
+        for(CampusItem item:CampusStore.items(this)) if(item.ownerEmail.equalsIgnoreCase(CampusStore.profileEmail(this))) myReports++;
+        for(CampusClaim claim:CampusStore.claims(this)) if(claim.claimantEmail.equalsIgnoreCase(CampusStore.profileEmail(this))) myClaims++;
+        LinearLayout stats=row(); page.addView(stats, top(12)); statTile(stats, String.valueOf(myReports), "my reports", C_SURFACE); View gap=new View(this); stats.addView(gap,new LinearLayout.LayoutParams(dp(8),1)); statTile(stats,String.valueOf(myClaims),"my claims",C_CLAY_LIGHT);
+
+        TextView manage = sectionTitle("YOUR ACTIVITY"); page.addView(manage, top(24));
+        page.addView(menuRow("note", "My reports", "Update or close your campus posts", () -> showMyReports()), top(9));
+        page.addView(menuRow("shield", "My claims", "See where your claim is up to", () -> showMyClaims()), top(8));
+        if (isAdmin()) {
+            TextView admin = sectionTitle("COMMUNITY CARE"); page.addView(admin, top(24));
+            page.addView(menuRow("check", "Admin review", "Handle claims and tidy the board", () -> showAdmin()), top(9));
+        }
+        TextView signout = button("Sign out of this device", C_SURFACE, C_CLAY); page.addView(signout, top(23));
+        signout.setOnClickListener(v -> new AlertDialog.Builder(this).setTitle("Sign out?").setMessage("Your local reports will stay on this phone for the demo.").setNegativeButton("Keep me here", (d,w)->{}).setPositiveButton("Sign out", (d,w)->{ CampusStore.clearProfile(this); resetScreenHistory(); showWelcome(); }).show());
+        bottomNote();
+    }
+
+    private void showMyReports() {
+        enterScreen("my_reports", "");
+        startPage(false, ""); addBackMasthead("My reports", this::navigateBack);
+        TextView title=text("Things you’ve posted",29,C_INK,true); title.setTypeface(Typeface.create("serif",Typeface.BOLD)); page.addView(title,top(20));
+        int count=0;
+        for(CampusItem item:sortedItems(CampusStore.items(this))) if(item.ownerEmail.equalsIgnoreCase(CampusStore.profileEmail(this))) {
+            LinearLayout wrap=column(); wrap.addView(itemCard(item),top(10));
+            if(!item.status.equals("RETURNED") && !item.status.equals("CLOSED")) {
+                TextView close=button("Mark as returned / close",C_SAGE,C_INK); wrap.addView(close,top(6));
+                close.setOnClickListener(v->{item.status="RETURNED"; CampusStore.upsertItem(this,item); toast("Report marked returned."); showMyReports();});
+            }
+            page.addView(wrap); count++;
+        }
+        if(count==0) emptyState("No reports yet", "When you post a lost or found item, it’ll show up here.");
+    }
+
+    private void showMyClaims() {
+        enterScreen("my_claims", "");
+        startPage(false, ""); addBackMasthead("My claims", this::navigateBack);
+        TextView title=text("Claims in motion",29,C_INK,true); title.setTypeface(Typeface.create("serif",Typeface.BOLD)); page.addView(title,top(20));
+        int count=0;
+        for(CampusClaim claim:CampusStore.claims(this)) if(claim.claimantEmail.equalsIgnoreCase(CampusStore.profileEmail(this))) {
+            CampusItem item=findItem(claim.itemId); page.addView(claimCard(claim,item,false),top(10)); count++;
+        }
+        if(count==0) emptyState("No claims to track", "If something in the found reports looks familiar, send a private claim and it’ll appear here.");
+    }
+
+    private void showAdmin() {
+        enterScreen("admin", "");
+        startPage(false, ""); addBackMasthead("Community care", this::navigateBack);
+        TextView eyebrow=text("LOCAL DEMO ADMIN",10,C_CLAY,true); eyebrow.setLetterSpacing(.1f); page.addView(eyebrow,top(22));
+        TextView title=text("Review with care.",29,C_INK,true); title.setTypeface(Typeface.create("serif",Typeface.BOLD)); page.addView(title,top(4));
+        page.addView(text("Claims are private. Confirm ownership using a specific detail before approving a return.",13,C_INK_SOFT,false),top(5));
+        page.addView(sectionTitle("PENDING CLAIMS"),top(20)); int pending=0;
+        for(CampusClaim claim:CampusStore.claims(this)) if("PENDING".equals(claim.status)) { page.addView(claimCard(claim,findItem(claim.itemId),true),top(10)); pending++; }
+        if(pending==0) page.addView(text("All clear — there are no claims waiting for review.",13,C_MUTED,false),top(9));
+        page.addView(sectionTitle("OPEN CAMPUS REPORTS"),top(22)); int count=0;
+        for(CampusItem item:sortedItems(CampusStore.items(this))) if(!"RETURNED".equals(item.status) && !"CLOSED".equals(item.status)) {
+            LinearLayout box=panel(C_SURFACE,17); box.setPadding(dp(13),dp(13),dp(13),dp(13));
+            box.addView(itemCard(item)); TextView remove=button("Remove listing",C_CLAY_LIGHT,C_CLAY); box.addView(remove,top(8));
+            remove.setOnClickListener(v->{item.status="CLOSED"; CampusStore.upsertItem(this,item); showAdmin();}); page.addView(box,top(9)); count++;
+        }
+        if(count==0) page.addView(text("No open reports to review.",13,C_MUTED,false),top(9));
+        bottomNote();
+    }
+
+    private LinearLayout claimCard(CampusClaim claim, CampusItem item, boolean adminView) {
+        LinearLayout card=panel(C_SURFACE,18); card.setPadding(dp(15),dp(14),dp(15),dp(14));
+        String itemName=item==null?"Report no longer available":item.title;
+        card.addView(text(itemName,17,C_INK,true));
+        String status=claim.status.equals("VERIFIED")?"OWNERSHIP VERIFIED":claim.status.equals("REJECTED")?"NOT APPROVED":"WAITING FOR REVIEW";
+        card.addView(chip(status,true,claim.status.equals("VERIFIED")),top(8));
+        card.addView(text(adminView ? "From " + claim.claimantName + "  ·  " + claim.claimantEmail : "For " + (item==null?"a found item":item.location),12,C_MUTED,false),top(9));
+        card.addView(text("Private clue: “"+claim.proof+"”",13,C_INK_SOFT,false),top(8));
+        if(adminView) {
+            LinearLayout actions=row(); card.addView(actions,top(12));
+            TextView accept=button("Verify ownership",C_INK,C_WHITE); actions.addView(accept,new LinearLayout.LayoutParams(0,dp(42),1));
+            TextView reject=button("Decline",C_CLAY_LIGHT,C_CLAY); LinearLayout.LayoutParams rp=new LinearLayout.LayoutParams(dp(86),dp(42));rp.leftMargin=dp(8);actions.addView(reject,rp);
+            accept.setOnClickListener(v->{updateClaimStatus(claim.id,"VERIFIED");if(item!=null){item.status="VERIFIED";CampusStore.upsertItem(this,item);}toast("Claim verified. Arrange a safe handover.");showAdmin();});
+            reject.setOnClickListener(v->{updateClaimStatus(claim.id,"REJECTED");showAdmin();});
+        } else if("VERIFIED".equals(claim.status)) {
+            TextView returned=button("I’ve got it back",C_SAGE,C_INK); card.addView(returned,top(12)); returned.setOnClickListener(v->{updateClaimStatus(claim.id,"RETURNED");if(item!=null){item.status="RETURNED";CampusStore.upsertItem(this,item);}showMyClaims();});
+        }
+        return card;
+    }
+
+    private LinearLayout itemCard(CampusItem item) {
+        LinearLayout card=panel(C_SURFACE,19); card.setPadding(dp(14),dp(13),dp(13),dp(13));
+        LinearLayout outer=row(); outer.setGravity(Gravity.CENTER_VERTICAL); card.addView(outer);
+        LinearLayout copy=column(); outer.addView(copy,new LinearLayout.LayoutParams(0,-2,1));
+        LinearLayout topLine=row(); topLine.setGravity(Gravity.CENTER_VERTICAL);
+        TextView type=chip(item.type.equals("FOUND")?"FOUND":"LOST",true,item.type.equals("FOUND")); topLine.addView(type);
+        View flex=new View(this); topLine.addView(flex,new LinearLayout.LayoutParams(0,1,1));
+        TextView saved=text(CampusStore.savedIds(this).contains(item.id)?"◆":"◇",17,C_INK_SOFT,true); saved.setGravity(Gravity.CENTER);
+        topLine.addView(saved,new LinearLayout.LayoutParams(dp(30),dp(30)));
+        saved.setOnClickListener(v->{CampusStore.toggleSaved(this,item.id);saved.setText(CampusStore.savedIds(this).contains(item.id)?"◆":"◇");toast(CampusStore.savedIds(this).contains(item.id)?"Saved for later.":"Removed from saved.");});
+        copy.addView(topLine);
+        TextView title=text(item.title,16,C_INK,true); title.setMaxLines(2); copy.addView(title,top(3));
+        LinearLayout where=row(); where.setGravity(Gravity.CENTER_VERTICAL);
+        where.addView(new IconView(this,"pin",C_SAGE_DARK),new LinearLayout.LayoutParams(dp(14),dp(14)));
+        TextView location=text(item.location+"  ·  "+item.date,11,C_MUTED,false); location.setSingleLine(true); location.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        LinearLayout.LayoutParams wh=new LinearLayout.LayoutParams(0,-2,1);wh.leftMargin=dp(4);where.addView(location,wh);copy.addView(where,top(7));
+        if("CLAIM_PENDING".equals(item.status)||"VERIFIED".equals(item.status)) copy.addView(chip(statusLabel(item.status),true,item.status.equals("VERIFIED")),top(7));
+        LinearLayout art=panel(colorFor(item.category),15); art.setGravity(Gravity.CENTER);
+        art.addView(new IconView(this,iconFor(item.category),C_INK));
+        LinearLayout.LayoutParams artp=new LinearLayout.LayoutParams(dp(63),dp(69));artp.leftMargin=dp(11);outer.addView(art,artp);
+        card.setOnClickListener(v->showDetail(item));
+        return card;
+    }
+
+    private List<CampusItem> possibleMatches(CampusItem lost) {
+        ArrayList<CampusItem> matches=new ArrayList<>();
+        for(CampusItem candidate:CampusStore.items(this)) {
+            if(candidate.id.equals(lost.id)||!candidate.type.equals("FOUND")||!"OPEN".equals(candidate.status)) continue;
+            int score=0;
+            if(candidate.category.equalsIgnoreCase(lost.category)) score+=3;
+            if(Math.abs(candidate.createdAt-lost.createdAt)<=7L*86400000L)score++;
+            String a=(candidate.title+" "+candidate.description).toLowerCase(Locale.ROOT);
+            String b=(lost.title+" "+lost.description).toLowerCase(Locale.ROOT);
+            for(String word:b.split("[^a-z0-9]+")) if(word.length()>3&&a.contains(word)) score++;
+            String[] placeWords=lost.location.toLowerCase(Locale.ROOT).split("[^a-z0-9]+"), candidatePlaces=candidate.location.toLowerCase(Locale.ROOT).split("[^a-z0-9]+");
+            for(String p:placeWords) for(String q:candidatePlaces) if(p.length()>3&&p.equals(q)) score+=2;
+            if(score>1) matches.add(candidate);
+        }
+        Collections.sort(matches,(a,b)->Integer.compare(matchScore(lost,b),matchScore(lost,a)));
+        return matches;
+    }
+
+    private int matchScore(CampusItem a,CampusItem b) {
+        int score=a.category.equalsIgnoreCase(b.category)?3:0;
+        if(Math.abs(a.createdAt-b.createdAt)<=7L*86400000L)score++;
+        String x=(a.title+" "+a.description).toLowerCase(Locale.ROOT),y=(b.title+" "+b.description).toLowerCase(Locale.ROOT);
+        for(String w:x.split("[^a-z0-9]+")) if(w.length()>3&&y.contains(w)) score++;
+        for(String p:a.location.toLowerCase(Locale.ROOT).split("[^a-z0-9]+")) if(p.length()>3&&b.location.toLowerCase(Locale.ROOT).contains(p)) score+=2;
+        return score;
+    }
+
+    private void claimItem(CampusItem item) {
+        EditText proof=field("Share one detail only the owner would know",InputType.TYPE_CLASS_TEXT|InputType.TYPE_TEXT_FLAG_CAP_SENTENCES|InputType.TYPE_TEXT_FLAG_MULTI_LINE);
+        proof.setMinLines(3);proof.setGravity(Gravity.TOP|Gravity.LEFT);
+        LinearLayout wrap=column();wrap.setPadding(dp(2),dp(8),dp(2),0);wrap.addView(text("A private clue helps the finder verify it’s yours. Keep it specific.",13,C_INK_SOFT,false));wrap.addView(proof,top(12));
+        AlertDialog dialog=new AlertDialog.Builder(this).setTitle("Claim “"+item.title+"”").setView(wrap).setNegativeButton("Go back",(d,w)->{}).setPositiveButton("Send claim",null).create();
+        dialog.setOnShowListener(d->dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v->{
+            String clue=proof.getText().toString().trim();if(clue.length()<8){proof.setError("Add one specific detail (at least a few words).");return;}
+            CampusClaim claim=new CampusClaim();claim.id="claim-"+System.currentTimeMillis();claim.itemId=item.id;claim.claimantName=CampusStore.profileName(this);claim.claimantEmail=CampusStore.profileEmail(this);claim.proof=clue;claim.status="PENDING";claim.createdAt=System.currentTimeMillis();
+            CampusStore.addClaim(this,claim);item.status="CLAIM_PENDING";CampusStore.upsertItem(this,item);dialog.dismiss();toast("Your private claim was sent.");showDetail(item);
+        }));dialog.show();
+    }
+
+    private void editProfile() {
+        EditText name=field("Your name",InputType.TYPE_CLASS_TEXT|InputType.TYPE_TEXT_FLAG_CAP_WORDS);name.setText(CampusStore.profileName(this));
+        EditText email=field("University email",InputType.TYPE_CLASS_TEXT|InputType.TYPE_TEXT_VARIATION_EMAIL_ADDRESS);email.setText(CampusStore.profileEmail(this));
+        LinearLayout form=column();form.addView(name);form.addView(email,top(9));
+        new AlertDialog.Builder(this).setTitle("Your profile").setView(form).setNegativeButton("Cancel",(d,w)->{}).setPositiveButton("Save",(d,w)->{
+            String n=name.getText().toString().trim(),e=email.getText().toString().trim().toLowerCase(Locale.ROOT);
+            if(n.length()>1&&e.contains("@")){CampusStore.saveProfile(this,n,e);showProfile();}else toast("Please check your name and email.");
+        }).show();
+    }
+
+    private void updateClaimStatus(String id,String status) {
+        ArrayList<CampusClaim> all=CampusStore.claims(this);for(CampusClaim c:all)if(c.id.equals(id)){c.status=status;break;}CampusStore.saveClaims(this,all);
+    }
+
+    private CampusItem findItem(String id) { for(CampusItem item:CampusStore.items(this))if(item.id.equals(id))return item;return null; }
+
+    private void choosePhoto() {
+        Intent pick=new Intent(Intent.ACTION_OPEN_DOCUMENT);pick.addCategory(Intent.CATEGORY_OPENABLE);pick.setType("image/*");pick.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION|Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION);
+        try { startActivityForResult(pick,42); } catch(Exception e) { toast("The photo picker isn’t available on this device."); }
+    }
+
+    @Override protected void onActivityResult(int requestCode,int resultCode,Intent data) {
+        super.onActivityResult(requestCode,resultCode,data);
+        if(requestCode==42&&resultCode==RESULT_OK&&data!=null&&data.getData()!=null) {
+            reportPhoto=data.getData();try{getContentResolver().takePersistableUriPermission(reportPhoto,data.getFlags()&Intent.FLAG_GRANT_READ_URI_PERMISSION);}catch(Exception ignored){}
+            if(photoLabel!=null)photoLabel.setText("✓   Photo attached");
+        }
+    }
+
+    private void pickDate(TextView display) {
+        Calendar now=Calendar.getInstance();
+        new DatePickerDialog(this,(view,year,month,day)->{
+            reportDate=String.format(Locale.getDefault(),"%d %s %d",day,new java.text.DateFormatSymbols().getShortMonths()[month],year);
+            display.setText("◷   "+reportDate);
+        },now.get(Calendar.YEAR),now.get(Calendar.MONTH),now.get(Calendar.DAY_OF_MONTH)).show();
+    }
+
+    private void addMasthead(String selected) {
+        LinearLayout head=row();head.setGravity(Gravity.CENTER_VERTICAL);LinearLayout.LayoutParams hp=new LinearLayout.LayoutParams(-1,dp(48));hp.bottomMargin=dp(2);page.addView(head,hp);
+        head.addView(new BrandMark(this),new LinearLayout.LayoutParams(dp(38),dp(38)));
+        LinearLayout brand=column();brand.setPadding(dp(9),0,0,0);brand.addView(text("CampusFind",16,C_INK,true));brand.addView(text("THE CAMPUS LOST & FOUND",8,C_MUTED,true));head.addView(brand,new LinearLayout.LayoutParams(0,-2,1));
+        TextView avatar=text(initials(CampusStore.profileName(this)),12,C_INK,true);avatar.setGravity(Gravity.CENTER);avatar.setBackground(shape(C_SAGE,40));head.addView(avatar,new LinearLayout.LayoutParams(dp(38),dp(38)));avatar.setOnClickListener(v->showProfile());
+    }
+
+    private void addBackMasthead(String title,Runnable back) {
+        LinearLayout head=row();head.setGravity(Gravity.CENTER_VERTICAL);LinearLayout.LayoutParams hp=new LinearLayout.LayoutParams(-1,dp(48));hp.bottomMargin=dp(1);page.addView(head,hp);
+        TextView arrow=text("‹",34,C_INK,true);arrow.setGravity(Gravity.CENTER);head.addView(arrow,new LinearLayout.LayoutParams(dp(38),dp(42)));arrow.setOnClickListener(v->back.run());
+        TextView name=text(title,15,C_INK,true);LinearLayout.LayoutParams np=new LinearLayout.LayoutParams(0,-2,1);np.leftMargin=dp(7);head.addView(name,np);
+        TextView mark=text("CF",10,C_SAGE_DARK,true);mark.setGravity(Gravity.CENTER);mark.setBackground(shape(C_SAGE,40));head.addView(mark,new LinearLayout.LayoutParams(dp(35),dp(35)));
+    }
+
+    private LinearLayout makeBottomNav(String selected) {
+        LinearLayout bar=row();bar.setGravity(Gravity.CENTER);bar.setBackground(shape(C_SURFACE,0));bar.setPadding(dp(7),dp(7),dp(7),dp(5));
+        GradientDrawable bg=shape(C_SURFACE,0);bg.setStroke(dp(1),C_LINE);bar.setBackground(bg);
+        bar.addView(navItem("home","Home","home",selected));bar.addView(navItem("search","Search","search",selected));
+        bar.addView(navItem("bookmark","Saved","saved",selected));bar.addView(navItem("person","You","profile",selected));
+        return bar;
+    }
+
+    private View navItem(String icon,String label,String key,String selected) {
+        boolean active=key.equals(selected);LinearLayout item=column();item.setGravity(Gravity.CENTER);item.setPadding(0,dp(3),0,dp(1));
+        LinearLayout iconWrap=panel(active?C_SAGE:C_SURFACE,14);iconWrap.setGravity(Gravity.CENTER);iconWrap.addView(new IconView(this,icon,active?C_INK:C_MUTED));
+        item.addView(iconWrap,new LinearLayout.LayoutParams(dp(42),dp(29)));
+        TextView caption=text(label,10,active?C_INK:C_MUTED,active);caption.setGravity(Gravity.CENTER);item.addView(caption,top(2));
+        LinearLayout.LayoutParams p=new LinearLayout.LayoutParams(0,dp(53),1);item.setLayoutParams(p);
+        item.setOnClickListener(v->{switch(key){case "home":showHome();break;case "search":showBrowse("");break;case "saved":showSaved();break;case "profile":showProfile();break;}});
+        return item;
+    }
+
+    private LinearLayout searchBar(String hint) {
+        LinearLayout bar=row();bar.setGravity(Gravity.CENTER_VERTICAL);bar.setPadding(dp(14),0,dp(12),0);bar.setBackground(shape(C_SURFACE,15));
+        bar.addView(new IconView(this,"search",C_SAGE_DARK),new LinearLayout.LayoutParams(dp(19),dp(19)));
+        TextView label=text(hint,13,C_MUTED,false);LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(0,-2,1);lp.leftMargin=dp(10);bar.addView(label,lp);
+        TextView go=text("↗",20,C_CLAY,true);go.setGravity(Gravity.CENTER);bar.addView(go,new LinearLayout.LayoutParams(dp(28),dp(36)));
+        bar.setLayoutParams(new LinearLayout.LayoutParams(-1,dp(50)));return bar;
+    }
+
+    private void addCategoryChips() {
+        HorizontalScrollView scroll=new HorizontalScrollView(this);scroll.setHorizontalScrollBarEnabled(false);
+        LinearLayout chips=row();chips.setGravity(Gravity.CENTER_VERTICAL);
+        String[] choices={"Everything","Campus ID","Electronics","Keys","Wallets","Bags","Books & notes","Bottles","Accessories","Other"};
+        for(String choice:choices) {
+            TextView c=chip(choice,categoryFilter.equals(choice),false);LinearLayout.LayoutParams p=new LinearLayout.LayoutParams(-2,dp(34));p.rightMargin=dp(7);chips.addView(c,p);
+            c.setOnClickListener(v->{categoryFilter=choice;showBrowse(browseQuery);});
+        }
+        scroll.addView(chips);page.addView(scroll,top(8));
+    }
+
+    private void sectionHeader(String title,String action,Runnable click) {
+        LinearLayout header=row();header.setGravity(Gravity.CENTER_VERTICAL);LinearLayout.LayoutParams hp=top(24);page.addView(header,hp);
+        header.addView(text(title,19,C_INK,true),new LinearLayout.LayoutParams(0,-2,1));TextView more=text(action+"  ›",12,C_CLAY,true);header.addView(more);more.setOnClickListener(v->click.run());
+    }
+
+    private TextView sectionTitle(String label) {
+        TextView title=text(label,10,C_MUTED,true);title.setLetterSpacing(.11f);return title;
+    }
+
+    private void statTile(LinearLayout parent,String value,String label,int color) {
+        LinearLayout tile=panel(color,16);tile.setPadding(dp(13),dp(12),dp(11),dp(11));
+        tile.addView(text(value,22,C_INK,true));tile.addView(text(label,11,C_INK_SOFT,false),top(2));
+        parent.addView(tile,new LinearLayout.LayoutParams(0,dp(65),1));
+    }
+
+    private View menuRow(String icon,String title,String subtitle,Runnable action) {
+        LinearLayout row=panel(C_SURFACE,16);row.setGravity(Gravity.CENTER_VERTICAL);row.setPadding(dp(13),dp(12),dp(13),dp(12));
+        LinearLayout iconBox=panel(C_SAGE,13);iconBox.setGravity(Gravity.CENTER);iconBox.addView(new IconView(this,icon,C_INK));row.addView(iconBox,new LinearLayout.LayoutParams(dp(39),dp(39)));
+        LinearLayout copy=column();copy.setPadding(dp(11),0,0,0);copy.addView(text(title,14,C_INK,true));copy.addView(text(subtitle,11,C_MUTED,false),top(3));row.addView(copy,new LinearLayout.LayoutParams(0,-2,1));
+        row.addView(text("›",23,C_MUTED,true));row.setOnClickListener(v->action.run());return row;
+    }
+
+    private LinearLayout infoLine(String icon,String label,String value) {
+        LinearLayout line=row();line.setGravity(Gravity.CENTER_VERTICAL);
+        LinearLayout mark=panel(C_SAGE,12);mark.setGravity(Gravity.CENTER);mark.addView(new IconView(this,icon,C_INK));line.addView(mark,new LinearLayout.LayoutParams(dp(35),dp(35)));
+        LinearLayout copy=column();copy.setPadding(dp(10),0,0,0);copy.addView(text(label,10,C_MUTED,true));copy.addView(text(value,14,C_INK,true),top(2));line.addView(copy);return line;
+    }
+
+    private void emptyState(String title,String detail) {
+        LinearLayout empty=panel(C_SURFACE,18);empty.setPadding(dp(17),dp(18),dp(17),dp(18));empty.addView(text(title,17,C_INK,true));empty.addView(text(detail,13,C_MUTED,false),top(6));page.addView(empty,top(17));
+    }
+
+    private void bottomNote() {
+        TextView note=text("A small campus. A lot of good people.",11,C_MUTED,false);note.setGravity(Gravity.CENTER);page.addView(note,top(23));
+    }
+
+    private TextView formLabel(String label) { TextView t=text(label,10,C_MUTED,true);t.setLetterSpacing(.11f);return t; }
+
+    private TextView chip(String label,boolean selected,boolean found) {
+        TextView chip=text(label,10,selected?C_INK:(found?C_SAGE_DARK:C_MUTED),true);chip.setGravity(Gravity.CENTER);chip.setPadding(dp(10),0,dp(10),0);
+        chip.setBackground(shape(selected?C_SAGE:(found?C_SAGE:C_SURFACE),12));return chip;
+    }
+
+    private void styleChip(TextView view,boolean selected,boolean found) {
+        view.setTextColor(selected?C_INK:(found?C_SAGE_DARK:C_MUTED));view.setBackground(shape(selected?C_SAGE:(found?C_SAGE:C_SURFACE),12));
+    }
+
+    private TextView button(String label,int background,int foreground) {
+        TextView t=text(label,13,foreground,true);t.setGravity(Gravity.CENTER);t.setBackground(shape(background,15));t.setMinHeight(dp(44));return t;
+    }
+
+    private LinearLayout smallAction(String label,int background,int foreground,String icon) {
+        LinearLayout holder=row();holder.setGravity(Gravity.CENTER);holder.setBackground(shape(background,13));
+        TextView text=text(label,11,foreground,true);holder.addView(text);
+        if(icon!=null){TextView trailing=text(icon.equals("plus")?" +":"  ›",13,foreground,true);holder.addView(trailing);}
+        holder.setClickable(true);return holder;
+    }
+
+    private EditText field(String hint,int inputType) {
+        EditText e=new EditText(this);e.setSingleLine((inputType&InputType.TYPE_TEXT_FLAG_MULTI_LINE)==0);e.setTextSize(14);e.setTextColor(C_INK);e.setHintTextColor(C_MUTED);e.setHint(hint);e.setInputType(inputType);e.setPadding(dp(14),dp(11),dp(14),dp(11));
+        GradientDrawable bg=shape(C_SURFACE,14);bg.setStroke(dp(1),C_LINE);e.setBackground(bg);e.setMinHeight(dp(49));return e;
+    }
+
+    private TextView text(String value,float size,int color,boolean bold) {
+        TextView t=new TextView(this);t.setText(value);t.setTextSize(size);t.setTextColor(color);t.setTypeface(bold?Typeface.create("sans-serif-medium",Typeface.NORMAL):Typeface.create("sans-serif",Typeface.NORMAL));t.setIncludeFontPadding(true);return t;
+    }
+
+    private LinearLayout row() { LinearLayout l=new LinearLayout(this);l.setOrientation(LinearLayout.HORIZONTAL);return l; }
+    private LinearLayout column() { LinearLayout l=new LinearLayout(this);l.setOrientation(LinearLayout.VERTICAL);return l; }
+    private LinearLayout panel(int color,int radius) { LinearLayout l=column();l.setBackground(shape(color,radius));return l; }
+    private GradientDrawable shape(int color,int radius) { GradientDrawable g=new GradientDrawable();g.setColor(color);g.setCornerRadius(dp(radius));return g; }
+    private LinearLayout.LayoutParams top(int amount) { LinearLayout.LayoutParams p=new LinearLayout.LayoutParams(-1,-2);p.topMargin=dp(amount);return p; }
+    private int dp(float value) { return (int)(value*getResources().getDisplayMetrics().density+.5f); }
+    private void toast(String message) { Toast.makeText(this,message,Toast.LENGTH_SHORT).show(); }
+
+    private String todayLabel() { return new java.text.SimpleDateFormat("EEEE · d MMM",Locale.getDefault()).format(new java.util.Date()); }
+    private String dayGreeting() { int hour=Calendar.getInstance().get(Calendar.HOUR_OF_DAY);return hour<12?"Good morning":hour<17?"Good afternoon":"Good evening"; }
+    private String firstName(String name) { String n=name==null?"there":name.trim();int i=n.indexOf(' ');return i>0?n.substring(0,i):n; }
+    private String initials(String name) { if(name==null||name.trim().isEmpty())return "CF";String[] p=name.trim().split("\\s+");return (p[0].substring(0,1)+(p.length>1?p[p.length-1].substring(0,1):"")).toUpperCase(Locale.ROOT); }
+    private boolean isAdmin() { return "admin@campusfind.test".equalsIgnoreCase(CampusStore.profileEmail(this)); }
+    private int countOpen(List<CampusItem> items) { int n=0;for(CampusItem i:items)if(!i.status.equals("CLOSED")&&!i.status.equals("RETURNED"))n++;return n; }
+    private ArrayList<CampusItem> sortedItems(ArrayList<CampusItem> items) { Collections.sort(items,(a,b)->Long.compare(b.createdAt,a.createdAt));return items; }
+    private String statusLabel(String status) {
+        switch(status){case "CLAIM_PENDING":return "CLAIM PENDING";case "VERIFIED":return "VERIFIED";case "RETURNED":return "RETURNED";case "CLOSED":return "CLOSED";default:return "OPEN";}
+    }
+    private CampusItem selectedItem(String id) { return findItem(id); }
+    private int colorFor(String category) {
+        if(category.contains("ID"))return Color.rgb(221,235,218);
+        if(category.contains("Electronics"))return Color.rgb(225,231,237);
+        if(category.contains("Wallet"))return Color.rgb(244,225,209);
+        if(category.contains("Book"))return Color.rgb(237,229,206);
+        if(category.contains("Bottle"))return Color.rgb(219,234,228);
+        if(category.contains("Access"))return Color.rgb(242,226,217);
+        if(category.contains("Bag"))return Color.rgb(233,226,211);
+        return Color.rgb(232,233,215);
+    }
+    private String iconFor(String category) {
+        if(category.contains("ID"))return "card";
+        if(category.contains("Electronics"))return "device";
+        if(category.contains("Wallet"))return "wallet";
+        if(category.contains("Book"))return "book";
+        if(category.contains("Bottle"))return "bottle";
+        if(category.contains("Key"))return "key";
+        if(category.contains("Access"))return "umbrella";
+        if(category.contains("Bag"))return "bag";
+        return "spark";
+    }
+
+    private static class BrandMark extends View {
+        private final Paint paint=new Paint(Paint.ANTI_ALIAS_FLAG);
+        BrandMark(Activity context){super(context);}
+        @Override protected void onDraw(Canvas c) {
+            super.onDraw(c);float w=getWidth(),h=getHeight(),s=Math.min(w,h);float cx=w/2,cy=h/2;
+            paint.setStyle(Paint.Style.FILL);paint.setColor(C_INK);c.drawCircle(cx,cy,s*.49f,paint);
+            paint.setColor(C_PAPER);Path box=new Path();box.moveTo(cx,cy-s*.27f);box.lineTo(cx+s*.23f,cy-s*.14f);box.lineTo(cx+s*.23f,cy+s*.18f);box.lineTo(cx,cy+s*.31f);box.lineTo(cx-s*.23f,cy+s*.18f);box.lineTo(cx-s*.23f,cy-s*.14f);box.close();c.drawPath(box,paint);
+            paint.setColor(C_CLAY);c.drawCircle(cx,cy-s*.01f,s*.075f,paint);Path pin=new Path();pin.moveTo(cx-s*.045f,cy+s*.05f);pin.lineTo(cx+s*.045f,cy+s*.05f);pin.lineTo(cx,cy+s*.16f);pin.close();c.drawPath(pin,paint);
+        }
+    }
+
+    private static class IconView extends View {
+        private final String icon;private final int color;private final Paint p=new Paint(Paint.ANTI_ALIAS_FLAG);private final Path path=new Path();
+        IconView(Activity context,String icon,int color){super(context);this.icon=icon;this.color=color;setLayerType(View.LAYER_TYPE_SOFTWARE,null);}
+        private void line(Canvas c,float... xy){path.reset();path.moveTo(xy[0],xy[1]);for(int i=2;i<xy.length;i+=2)path.lineTo(xy[i],xy[i+1]);c.drawPath(path,p);}
+        @Override protected void onDraw(Canvas canvas) {
+            super.onDraw(canvas);float size=Math.min(getWidth(),getHeight());if(size<=0)return;
+            canvas.save();canvas.translate((getWidth()-size)/2,(getHeight()-size)/2);canvas.scale(size/24f,size/24f);
+            p.setColor(color);p.setStrokeWidth(1.8f);p.setStyle(Paint.Style.STROKE);p.setStrokeCap(Paint.Cap.ROUND);p.setStrokeJoin(Paint.Join.ROUND);
+            switch(icon){
+                case "search": canvas.drawCircle(10.5f,10.5f,6.5f,p);line(canvas,15.4f,15.4f,21f,21f);break;
+                case "pin": path.reset();path.moveTo(6,9.5f);path.cubicTo(6,2,18,2,18,9.5f);path.cubicTo(18,14,12,21,12,21);path.cubicTo(12,21,6,14,6,9.5f);canvas.drawPath(path,p);canvas.drawCircle(12,9.5f,2.3f,p);break;
+                case "bookmark": path.reset();path.moveTo(6,3.5f);path.lineTo(18,3.5f);path.lineTo(18,21);path.lineTo(12,16.5f);path.lineTo(6,21);path.close();canvas.drawPath(path,p);break;
+                case "home":line(canvas,3,10,12,3,21,10);canvas.drawRoundRect(5,9,19,21,2,2,p);line(canvas,10,21,10,14,14,14,14,21);break;
+                case "person":canvas.drawCircle(12,8,4,p);path.reset();path.moveTo(4,21);path.cubicTo(4,15,8,13,12,13);path.cubicTo(16,13,20,15,20,21);canvas.drawPath(path,p);break;
+                case "book":path.reset();path.moveTo(3.5f,5);path.quadTo(8,3,12,6);path.quadTo(16,3,20.5f,5);path.lineTo(20.5f,20);path.quadTo(16,18,12,21);path.quadTo(8,18,3.5f,20);path.close();canvas.drawPath(path,p);line(canvas,12,6,12,20);break;
+                case "wallet":canvas.drawRoundRect(3,6,21,20,2,2,p);line(canvas,3,9,16,9,19,11);canvas.drawRoundRect(14,12,21,17,2,2,p);canvas.drawCircle(17,14.5f,.6f,p);break;
+                case "key":canvas.drawCircle(8,8,4.5f,p);line(canvas,11.4f,11.4f,20.5f,20.5f);line(canvas,16.5f,16.5f,19,14);line(canvas,18.5f,18.5f,21,16);break;
+                case "device":canvas.drawRoundRect(5,2.5f,19,21.5f,2.5f,2.5f,p);line(canvas,9,5.5f,15,5.5f);canvas.drawCircle(12,18.5f,.6f,p);break;
+                case "bottle":canvas.drawRoundRect(7,6,17,22,3,3,p);canvas.drawRoundRect(9,2.5f,15,6.5f,1.2f,1.2f,p);line(canvas,9.5f,12,14.5f,12);break;
+                case "umbrella":path.reset();path.moveTo(3,11);path.cubicTo(4,3,20,3,21,11);path.quadTo(18,9,15,11);path.quadTo(12,9,9,11);path.quadTo(6,9,3,11);canvas.drawPath(path,p);line(canvas,12,11,12,19);path.reset();path.moveTo(12,19);path.cubicTo(12,22,17,22,17,19);canvas.drawPath(path,p);break;
+                case "note":canvas.drawRoundRect(5,2.5f,19,21.5f,2,2,p);line(canvas,8,8,16,8);line(canvas,8,12,16,12);line(canvas,8,16,14,16);break;
+                case "shield":path.reset();path.moveTo(12,2.5f);path.lineTo(20,5.5f);path.lineTo(19,13);path.cubicTo(18,17,15,20,12,22);path.cubicTo(9,20,6,17,5,13);path.lineTo(4,5.5f);path.close();canvas.drawPath(path,p);line(canvas,8.5f,12,11,14.5f,16,9.5f);break;
+                case "check":line(canvas,4,12.5f,9,17,20,6);break;
+                case "clock":canvas.drawCircle(12,12,9,p);line(canvas,12,6,12,12,16,14);break;
+                case "plus":line(canvas,12,4,12,20);line(canvas,4,12,20,12);break;
+                case "arrow":line(canvas,4,12,20,12);line(canvas,14,6,20,12,14,18);break;
+                case "spark":path.reset();path.moveTo(12,2);path.lineTo(14.5f,9.5f);path.lineTo(22,12);path.lineTo(14.5f,14.5f);path.lineTo(12,22);path.lineTo(9.5f,14.5f);path.lineTo(2,12);path.lineTo(9.5f,9.5f);path.close();p.setStyle(Paint.Style.FILL);canvas.drawPath(path,p);break;
+                case "card":canvas.drawRoundRect(3,4,21,20,2,2,p);line(canvas,3,9,21,9);canvas.drawCircle(8,14,1.5f,p);line(canvas,12,13,18,13);line(canvas,12,16,17,16);break;
+                case "bag":canvas.drawRoundRect(4,8,20,21,2,2,p);path.reset();path.moveTo(8,8);path.cubicTo(8,2,16,2,16,8);canvas.drawPath(path,p);line(canvas,8,12,8,14);line(canvas,16,12,16,14);break;
+                default:canvas.drawCircle(12,12,8,p);line(canvas,8,12,16,12);line(canvas,12,8,12,16);break;
+            }
+            canvas.restore();
+        }
+    }
+}
