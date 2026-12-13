@@ -74,9 +74,14 @@ public class MainActivity extends Activity {
     private FirebaseAuth.AuthStateListener authStateListener;
     private String boundUid = "";
     private String pendingRegistrationName = "";
+    private String verificationUid = "";
+    private String verificationEmail = "";
+    private String verificationRefreshUid = "";
     private boolean firebaseAdmin;
     private boolean authModeSignup = true;
     private boolean firebaseErrorToastShown;
+    private boolean verificationEmailSent;
+    private boolean verificationEmailSending;
 
     private static final class ScreenState {
         final String route;
@@ -120,7 +125,13 @@ public class MainActivity extends Activity {
                 } else if (currentScreen == null) {
                     showWelcome();
                 }
-            } else {
+            } else if (!user.isEmailVerified()) {
+                FirebaseCloud.stopSync();
+                boundUid = "";
+                firebaseAdmin = false;
+                CampusStore.useAccount("");
+                requireEmailVerification(user);
+            } else if (!user.getUid().equals(verificationRefreshUid)) {
                 bindAuthenticatedUser(user);
             }
         };
@@ -147,6 +158,7 @@ public class MainActivity extends Activity {
         try {
             switch (previous.route) {
                 case "welcome": showWelcome(); break;
+                case "verify": showEmailVerification(); break;
                 case "home": showHome(); break;
                 case "browse": showBrowse(previous.argument); break;
                 case "saved": showSaved(); break;
@@ -287,17 +299,35 @@ public class MainActivity extends Activity {
                         user.updateProfile(profile).addOnCompleteListener(this, update -> {
                             CampusStore.useAccount(user.getUid());
                             CampusStore.saveProfile(this, name, email);
-                            FirebaseCloud.saveProfile(this, user.getUid(), name, email);
                             pendingRegistrationName = "";
-                            bindAuthenticatedUser(user);
-                            toast("Your CampusFind account is ready.");
+                            requireEmailVerification(user);
                         });
                     });
         } else {
             FirebaseCloud.auth().signInWithEmailAndPassword(email, password)
                     .addOnCompleteListener(this, task -> {
                         if (!task.isSuccessful()) { showAuthError(task.getException()); return; }
-                        toast("Signed in successfully.");
+                        FirebaseUser user = task.getResult().getUser();
+                        if (user == null) { toast("Could not load your account. Please try again."); return; }
+                        verificationRefreshUid = user.getUid();
+                        user.reload().addOnCompleteListener(this, reload -> {
+                            FirebaseUser refreshed = FirebaseCloud.auth().getCurrentUser();
+                            if (refreshed == null) return;
+                            if (reload.isSuccessful() && refreshed.isEmailVerified()) {
+                                refreshed.getIdToken(true).addOnCompleteListener(this, token -> {
+                                    if (token.isSuccessful()) {
+                                        verificationRefreshUid = "";
+                                        verificationUid = "";
+                                        verificationEmailSent = false;
+                                        bindAuthenticatedUser(refreshed);
+                                        toast("Signed in successfully.");
+                                    } else { verificationRefreshUid = ""; showAuthError(token.getException()); }
+                                });
+                            } else {
+                                verificationRefreshUid = "";
+                                requireEmailVerification(refreshed);
+                            }
+                        });
                     });
         }
     }
@@ -312,6 +342,113 @@ public class MainActivity extends Activity {
         FirebaseCloud.auth().sendPasswordResetEmail(email.trim().toLowerCase(Locale.ROOT))
                 .addOnSuccessListener(ignored -> toast("Password reset email sent."))
                 .addOnFailureListener(this::showAuthError);
+    }
+
+    private void requireEmailVerification(FirebaseUser user) {
+        if (user == null) return;
+        if (!verificationUid.equals(user.getUid())) {
+            verificationUid = user.getUid();
+            verificationEmailSent = verificationSentRecently(user.getUid());
+            verificationEmailSending = false;
+        }
+        verificationEmail = user.getEmail() == null ? "your email address" : user.getEmail();
+        boundUid = "";
+        firebaseAdmin = false;
+        FirebaseCloud.stopSync();
+        CampusStore.useAccount("");
+        if (currentScreen == null || !"verify".equals(currentScreen.route)) {
+            resetScreenHistory();
+            showEmailVerification();
+        }
+        if (!verificationEmailSent && !verificationEmailSending) sendVerificationEmail(user);
+    }
+
+    private void sendVerificationEmail(FirebaseUser user) {
+        if (user == null || verificationEmailSending) return;
+        verificationEmailSending = true;
+        user.sendEmailVerification().addOnCompleteListener(this, task -> {
+            verificationEmailSending = false;
+            if (task.isSuccessful()) {
+                verificationEmailSent = true;
+                getSharedPreferences("campusfind_verification_v1", MODE_PRIVATE).edit()
+                        .putLong("sent_at_" + user.getUid(), System.currentTimeMillis()).apply();
+                toast("Verification link sent to " + verificationEmail + ". Check your inbox and spam folder.");
+                if (!isFinishing() && currentScreen != null && "verify".equals(currentScreen.route)) showEmailVerification();
+            } else {
+                toast("Could not send the verification email. Check your connection, then tap Resend.");
+            }
+        });
+    }
+
+    private boolean verificationSentRecently(String uid) {
+        long lastSent = getSharedPreferences("campusfind_verification_v1", MODE_PRIVATE)
+                .getLong("sent_at_" + uid, 0L);
+        long elapsed = System.currentTimeMillis() - lastSent;
+        return lastSent > 0 && elapsed >= 0 && elapsed < 15L * 60L * 1000L;
+    }
+
+    private void showEmailVerification() {
+        FirebaseUser user = FirebaseCloud.isConfigured(this) ? FirebaseCloud.auth().getCurrentUser() : null;
+        if (user == null) { showWelcome(); return; }
+        enterScreen("verify", user.getEmail());
+        startPage(false, "");
+        View spacer = new View(this); page.addView(spacer, new LinearLayout.LayoutParams(1, dp(34)));
+        LinearLayout logo = row(); logo.setGravity(Gravity.CENTER_VERTICAL);
+        logo.addView(new BrandMark(this), new LinearLayout.LayoutParams(dp(42), dp(42)));
+        LinearLayout word = column(); word.setPadding(dp(11), 0, 0, 0);
+        word.addView(text("CAMPUSFIND", 13, C_INK, true));
+        word.addView(text("A better way back", 12, C_MUTED, false));
+        logo.addView(word); page.addView(logo);
+        View air = new View(this); page.addView(air, new LinearLayout.LayoutParams(1, dp(58)));
+        TextView eyebrow = text("ONE QUICK CHECK", 10, C_CLAY, true); eyebrow.setLetterSpacing(.12f); page.addView(eyebrow);
+        TextView headline = text("Check your inbox.", 32, C_INK, true);
+        headline.setTypeface(Typeface.create("serif", Typeface.BOLD)); page.addView(headline, top(12));
+        TextView explanation = text("Verify " + verificationEmail + " before using CampusFind. Open the link from your email, then come back here to continue.", 15, C_INK_SOFT, false);
+        explanation.setLineSpacing(dp(4), 1f); page.addView(explanation, top(12));
+
+        LinearLayout card = panel(C_SURFACE, 22); card.setPadding(dp(18), dp(18), dp(18), dp(18)); page.addView(card, top(24));
+        String verificationStatus = verificationEmailSent ? "Link sent — check Inbox or Spam."
+                : verificationEmailSending ? "Sending your verification link…" : "Need a link? Tap Resend below.";
+        card.addView(text(verificationStatus, 14, C_INK, true));
+        TextView check = button("I’ve verified my email", C_INK, C_WHITE); card.addView(check, top(14));
+        check.setOnClickListener(v -> checkEmailVerification());
+        TextView resend = button("Resend verification email", C_SAGE, C_INK); card.addView(resend, top(9));
+        resend.setOnClickListener(v -> {
+            FirebaseUser current = FirebaseCloud.auth().getCurrentUser();
+            if (current == null) { toast("Sign in again to resend the verification email."); return; }
+            if (verificationEmailSending) { toast("The email is already being sent."); return; }
+            verificationEmailSent = false;
+            sendVerificationEmail(current);
+        });
+        TextView other = text("Use another account", 12, C_INK_SOFT, true); other.setGravity(Gravity.CENTER);
+        card.addView(other, top(16));
+        other.setOnClickListener(v -> {
+            verificationUid = ""; verificationRefreshUid = "";
+            verificationEmailSent = false; verificationEmailSending = false;
+            FirebaseCloud.auth().signOut(); CampusStore.useAccount(""); resetScreenHistory(); showWelcome();
+        });
+    }
+
+    private void checkEmailVerification() {
+        FirebaseUser user = FirebaseCloud.auth().getCurrentUser();
+        if (user == null) { toast("Sign in again to verify your account."); showWelcome(); return; }
+        verificationRefreshUid = user.getUid();
+        user.reload().addOnCompleteListener(this, reload -> {
+            FirebaseUser refreshed = FirebaseCloud.auth().getCurrentUser();
+            if (refreshed == null) { verificationRefreshUid = ""; showWelcome(); return; }
+            if (!reload.isSuccessful() || !refreshed.isEmailVerified()) {
+                verificationRefreshUid = "";
+                toast("Your email is not verified yet. Open the link in your email, then try again.");
+                return;
+            }
+            refreshed.getIdToken(true).addOnCompleteListener(this, token -> {
+                verificationRefreshUid = "";
+                if (!token.isSuccessful()) { showAuthError(token.getException()); return; }
+                verificationUid = ""; verificationEmailSent = false;
+                bindAuthenticatedUser(refreshed);
+                toast("Email verified. Welcome to CampusFind.");
+            });
+        });
     }
 
     private void showAuthError(Exception exception) {
