@@ -685,9 +685,11 @@ public class MainActivity extends Activity {
             }
         }
         LinearLayout actions = row(); actions.setGravity(Gravity.CENTER_VERTICAL); LinearLayout.LayoutParams ap = top(22); page.addView(actions, ap);
-        if (item.type.equals("FOUND") && !isOwner(item) && "OPEN".equals(item.status)) {
-            TextView claim = button("This might be mine", C_INK, C_WHITE); actions.addView(claim, new LinearLayout.LayoutParams(0, dp(50), 1)); claim.setOnClickListener(v -> claimItem(item));
-        } else if (item.type.equals("LOST")) {
+        boolean owner = isOwner(item);
+        if (!owner && "OPEN".equals(item.status)) {
+            String action = item.type.equals("FOUND") ? "This might be mine" : "I found this item";
+            TextView claim = button(action, C_INK, C_WHITE); actions.addView(claim, new LinearLayout.LayoutParams(0, dp(50), 1)); claim.setOnClickListener(v -> claimItem(item));
+        } else if (owner && item.type.equals("LOST") && "OPEN".equals(item.status)) {
             TextView own = button("Update my report", C_INK, C_WHITE); actions.addView(own, new LinearLayout.LayoutParams(0, dp(50), 1)); own.setOnClickListener(v -> toast("Report updates are available from your profile."));
         } else {
             TextView state = button(statusLabel(item.status), C_SAGE_DARK, C_WHITE); actions.addView(state, new LinearLayout.LayoutParams(0, dp(50), 1));
@@ -695,14 +697,15 @@ public class MainActivity extends Activity {
         TextView save = button(CampusStore.savedIds(this).contains(item.id) ? "Saved" : "Save", C_SAGE, C_INK);
         LinearLayout.LayoutParams sv = new LinearLayout.LayoutParams(dp(94), dp(50)); sv.leftMargin = dp(9); actions.addView(save, sv);
         save.setOnClickListener(v -> { CampusStore.toggleSaved(this, item.id); showDetail(item); });
-        boolean owner = isOwner(item);
-        if (owner && "FOUND".equals(item.type)) {
+        if (owner && "OPEN".equals(item.status)) {
             int pendingClaims = countPendingClaims(item.id);
             if (pendingClaims > 0) {
                 TextView review = button("Review " + pendingClaims + (pendingClaims == 1 ? " claim" : " claims"), C_SAGE, C_INK);
                 page.addView(review, top(13));
                 review.setOnClickListener(v -> showOwnerClaims(item.id));
-                page.addView(text("Read each private clue and choose who should receive the item.", 12, C_MUTED, false), top(6));
+                page.addView(text(item.type.equals("FOUND")
+                        ? "Read each private clue and choose who should receive the item."
+                        : "Read each private message and choose who found your item.", 12, C_MUTED, false), top(6));
             }
         }
         if (owner) {
@@ -710,7 +713,10 @@ public class MainActivity extends Activity {
             page.addView(remove, top(13));
             remove.setOnClickListener(v -> confirmRemovePost(item, this::returnAfterRemovingPost));
         }
-        TextView privacy = text("Your details stay private while the report is open. Share one specific clue in a claim so the finder can help verify ownership.", 11, C_MUTED, false);
+        String privacyCopy = item.type.equals("FOUND")
+                ? "Your details stay private. Share one specific clue so the finder can help verify ownership."
+                : "Your details stay private. A finder can message you through this report to arrange a return.";
+        TextView privacy = text(privacyCopy, 11, C_MUTED, false);
         privacy.setGravity(Gravity.CENTER); privacy.setLineSpacing(dp(3), 1f); page.addView(privacy, top(14));
     }
 
@@ -786,6 +792,10 @@ public class MainActivity extends Activity {
         identity.addView(text(CampusStore.profileName(this), 18, C_WHITE, true));
         identity.addView(text(CampusStore.profileEmail(this), 12, Color.rgb(194, 211, 194), false), top(4));
         row.addView(identity, new LinearLayout.LayoutParams(0,-2,1));
+        TextView signoutTop = button("Sign out", Color.rgb(73, 104, 89), C_WHITE);
+        LinearLayout.LayoutParams signoutTopParams = new LinearLayout.LayoutParams(dp(82), dp(36));
+        signoutTopParams.rightMargin = dp(7); row.addView(signoutTop, signoutTopParams);
+        signoutTop.setOnClickListener(v -> confirmSignOut());
         TextView edit = button("Edit", Color.rgb(51, 83, 73), C_WHITE); row.addView(edit, new LinearLayout.LayoutParams(dp(59),dp(36)));
         edit.setOnClickListener(v -> editProfile()); profile.addView(row);
         profile.addView(text("FIREBASE ACCOUNT", 9, Color.rgb(194, 211, 194), true), top(17));
@@ -803,7 +813,7 @@ public class MainActivity extends Activity {
             page.addView(menuRow("check", "Admin review", "Handle claims and tidy the board", () -> showAdmin()), top(9));
         }
         TextView signout = button("Sign out of this device", C_SURFACE, C_CLAY); page.addView(signout, top(23));
-        signout.setOnClickListener(v -> new AlertDialog.Builder(this).setTitle("Sign out?").setMessage("Your account, reports, and claims will stay saved in Firebase.").setNegativeButton("Keep me here", (d,w)->{}).setPositiveButton("Sign out", (d,w)->FirebaseCloud.auth().signOut()).show());
+        signout.setOnClickListener(v -> confirmSignOut());
         bottomNote();
     }
 
@@ -814,7 +824,7 @@ public class MainActivity extends Activity {
         int count=0;
         for(CampusItem item:sortedItems(CampusStore.items(this))) if(isOwner(item)) {
             LinearLayout wrap=column(); wrap.addView(itemCard(item),top(10));
-            if ("FOUND".equals(item.type) && countClaims(item.id) > 0) {
+            if (countClaims(item.id) > 0) {
                 int pendingClaims = countPendingClaims(item.id);
                 TextView review=button(pendingClaims > 0 ? "Review " + pendingClaims + (pendingClaims == 1 ? " claim" : " claims") : "View claim decision",C_SAGE,C_INK);
                 wrap.addView(review,top(6));
@@ -840,15 +850,15 @@ public class MainActivity extends Activity {
         }
         enterScreen("owner_claims",item.id);
         startPage(false,""); addBackMasthead("Claim requests",this::navigateBack);
-        TextView eyebrow=text("YOUR FOUND ITEM",10,C_CLAY,true); eyebrow.setLetterSpacing(.1f); page.addView(eyebrow,top(21));
-        TextView title=text("Who says it’s theirs?",27,C_INK,true); title.setTypeface(Typeface.create("serif",Typeface.BOLD)); page.addView(title,top(4));
+        TextView eyebrow=text(item.type.equals("FOUND") ? "YOUR FOUND ITEM" : "YOUR LOST REPORT",10,C_CLAY,true); eyebrow.setLetterSpacing(.1f); page.addView(eyebrow,top(21));
+        TextView title=text(item.type.equals("FOUND") ? "Who says it’s theirs?" : "Who found your item?",27,C_INK,true); title.setTypeface(Typeface.create("serif",Typeface.BOLD)); page.addView(title,top(4));
         page.addView(itemCard(item),top(14));
         page.addView(text("Messages from people claiming this item appear here. When you decide who should receive it, mark that claim as claimed and the post will leave public listings.",13,C_INK_SOFT,false),top(12));
         int count=0;
         for(CampusClaim claim:CampusStore.claims(this)) if(claim.itemId.equals(item.id)) {
             page.addView(ownerClaimCard(claim,item),top(10)); count++;
         }
-        if(count==0) emptyState("No claims yet","New claims for this found item will appear here.");
+        if(count==0) emptyState("No claims yet",item.type.equals("FOUND") ? "Messages from people who recognize this found item will appear here." : "Messages from people who found your lost item will appear here.");
     }
 
     private LinearLayout ownerClaimCard(CampusClaim claim,CampusItem item) {
@@ -861,7 +871,7 @@ public class MainActivity extends Activity {
         if(("PENDING".equals(claim.status) && "OPEN".equals(item.status))
                 || ("VERIFIED".equals(claim.status) && "VERIFIED".equals(item.status))) {
             LinearLayout actions=row();card.addView(actions,top(13));
-            TextView claimed=button("Mark as claimed",C_INK,C_WHITE);actions.addView(claimed,new LinearLayout.LayoutParams(0,dp(43),1));
+            TextView claimed=button(item.type.equals("FOUND") ? "Mark as claimed" : "Mark as returned",C_INK,C_WHITE);actions.addView(claimed,new LinearLayout.LayoutParams(0,dp(43),1));
             claimed.setOnClickListener(v->markItemClaimed(item,claim));
             if("PENDING".equals(claim.status)) {
                 TextView decline=button("Decline",C_CLAY_LIGHT,C_CLAY);LinearLayout.LayoutParams declineP=new LinearLayout.LayoutParams(dp(88),dp(43));declineP.leftMargin=dp(8);actions.addView(decline,declineP);
@@ -879,7 +889,7 @@ public class MainActivity extends Activity {
         for(CampusClaim claim:CampusStore.claims(this)) if(isClaimant(claim)) {
             CampusItem item=findItem(claim.itemId); page.addView(claimCard(claim,item,false),top(10)); count++;
         }
-        if(count==0) emptyState("No claims to track", "If something in the found reports looks familiar, send a private claim and it’ll appear here.");
+        if(count==0) emptyState("No claims to track", "Message the poster of a lost or found report and your conversation will appear here.");
     }
 
     private void showAdmin() {
@@ -979,10 +989,14 @@ public class MainActivity extends Activity {
                 return;
             }
         }
-        EditText message=field("Write a message to the person who posted this item",InputType.TYPE_CLASS_TEXT|InputType.TYPE_TEXT_FLAG_CAP_SENTENCES|InputType.TYPE_TEXT_FLAG_MULTI_LINE);
+        boolean lostReport = "LOST".equals(item.type);
+        EditText message=field(lostReport ? "Tell them where you found it" : "Write a message to the person who posted this item",InputType.TYPE_CLASS_TEXT|InputType.TYPE_TEXT_FLAG_CAP_SENTENCES|InputType.TYPE_TEXT_FLAG_MULTI_LINE);
         message.setMinLines(3);message.setGravity(Gravity.TOP|Gravity.LEFT);
-        LinearLayout wrap=column();wrap.setPadding(dp(2),dp(8),dp(2),0);wrap.addView(text("This message goes to the person who posted the found item. Explain why you believe it belongs to you.",13,C_INK_SOFT,false));wrap.addView(message,top(12));
-        AlertDialog dialog=new AlertDialog.Builder(this).setTitle("Message the poster").setView(wrap).setNegativeButton("Go back",(d,w)->{}).setPositiveButton("Send claim",null).create();
+        String prompt = lostReport
+                ? "This message goes to the person who lost the item. Share where you found it and how they can meet you."
+                : "This message goes to the person who found the item. Explain a private detail that helps verify it is yours.";
+        LinearLayout wrap=column();wrap.setPadding(dp(2),dp(8),dp(2),0);wrap.addView(text(prompt,13,C_INK_SOFT,false));wrap.addView(message,top(12));
+        AlertDialog dialog=new AlertDialog.Builder(this).setTitle(lostReport ? "Message the person who lost it" : "Message the poster").setView(wrap).setNegativeButton("Go back",(d,w)->{}).setPositiveButton(lostReport ? "Send message" : "Send claim",null).create();
         dialog.setOnShowListener(d->dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v->{
             String note=message.getText().toString().trim();if(note.length()<8){message.setError("Write a short message to the poster.");return;}
             for(CampusClaim existing:CampusStore.claims(this)) {
@@ -1018,6 +1032,14 @@ public class MainActivity extends Activity {
                 showProfile();
             } else toast("Please add your name.");
         }).show();
+    }
+
+    private void confirmSignOut() {
+        new AlertDialog.Builder(this).setTitle("Sign out?")
+                .setMessage("Your account, reports, and claims will stay saved in Firebase. You can sign in with another account afterward.")
+                .setNegativeButton("Stay signed in", (dialog, which) -> { })
+                .setPositiveButton("Sign out", (dialog, which) -> FirebaseCloud.auth().signOut())
+                .show();
     }
 
     private void confirmRemovePost(CampusItem item, Runnable onRemoved) {
@@ -1066,7 +1088,7 @@ public class MainActivity extends Activity {
         }
         item.status="RETURNED";
         CampusStore.upsertItem(this,item);
-        toast("Marked as claimed. The post is removed from listings.");
+        toast(item.type.equals("FOUND") ? "Marked as claimed. The post is removed from listings." : "Marked as returned. The post is removed from listings.");
         showOwnerClaims(item.id);
     }
 
