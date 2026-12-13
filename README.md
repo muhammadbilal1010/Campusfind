@@ -4,21 +4,33 @@ CampusFind is a Java Android prototype for reporting, finding, and returning ite
 
 ## Open and run
 
-1. Open this folder in Android Studio.
-2. Let Gradle sync, then run the `app` configuration on an emulator or Android phone.
-3. The project targets Android API 34 and uses Java 11 language features.
-
-The search board starts with two found and two lost example reports. Create a profile with any valid email to try the student flow. Use `admin@campusfind.test` to preview the local admin review screen.
+1. Connect the Firebase project by following **Firebase setup** below.
+2. Open this folder in Android Studio and let Gradle sync.
+3. Run the `app` configuration on an emulator or Android phone with internet access.
+4. The project targets Android API 34 and uses Java 11 language features.
 
 ## What works in this prototype
 
 - Create lost and found reports, choose a campus location and date, and optionally attach a photo.
 - Browse by report type or category, and search across titles, descriptions, and locations.
 - Save reports, see likely lost/found pairs using category, keyword, location, and date clues, and submit private ownership claims.
-- Review claims, verify ownership, mark items returned, and remove listings in the demo admin screen.
-- Keep the profile, reports, saved items, and claims on the device between app launches.
+- Review claims, verify ownership, mark items returned, and remove listings in the admin review dashboard.
+- Create accounts and sign in with Firebase email/password authentication, including password-reset emails.
+- Save user profiles, campus reports, and private claim messages in Cloud Firestore and receive live updates while the app is connected.
+- Keep a per-account local cache so the campus board can still display its most recently loaded data offline.
 
-The current sign-in and admin controls are for a classroom demo only. There is no Firebase project configuration in this folder, so data is stored locally with Android SharedPreferences. Add your university Firebase project's `google-services.json`, Firebase Authentication, Firestore, and server-side admin rules before using shared accounts or real campus data. Never rely on the prototype's local admin email check for production permissions.
+## Firebase setup
+
+1. In the [Firebase console](https://console.firebase.google.com/), create a project, then add an Android app with package name `com.campusfind`.
+2. Download that app's `google-services.json` and put it in this project's `app/` folder. Keep the file private; it is ignored by Git.
+3. In **Authentication → Sign-in method**, enable **Email/Password**.
+4. In **Firestore Database**, create a database. Publish the contents of `firestore.rules` as the database's rules.
+5. Deploy `firestore.indexes.json` as well. It defines the index used to load a poster's claim messages. The included `firebase.json` can be used with the Firebase CLI (`firebase deploy --only firestore`).
+6. Sync Gradle and run the app. A new account can create a report; a second account on another device can claim it, and the poster sees the private message in their claim requests.
+
+The UI will show setup instructions until `app/google-services.json` is present. The included Firestore rules let signed-in users read campus reports, restrict each report to its author for edits, and keep claim messages visible only to the claimant, the poster, or an administrator with a server-issued `admin` custom claim. The old local demo reports are no longer seeded; reports previously created on this phone are imported for the matching email account at its first Firebase sign-in.
+
+Photos selected from the phone remain local for now; Cloud Storage has not been configured. Claim messages are delivered to the poster's in-app claim inbox through Firestore. A push notification while CampusFind is closed would need a separate trusted notification service.
 
 ## Design direction
 

@@ -27,6 +27,11 @@ import android.widget.TextView;
 import android.widget.Toast;
 import android.window.OnBackInvokedDispatcher;
 
+import com.google.firebase.auth.FirebaseAuth;
+import com.google.firebase.auth.FirebaseAuthException;
+import com.google.firebase.auth.FirebaseUser;
+import com.google.firebase.auth.UserProfileChangeRequest;
+
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Calendar;
@@ -36,6 +41,7 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Set;
+import java.util.UUID;
 
 public class MainActivity extends Activity {
     private static final int C_INK = Color.rgb(24, 59, 55);
@@ -64,6 +70,13 @@ public class MainActivity extends Activity {
     private final ArrayDeque<ScreenState> screenHistory = new ArrayDeque<>();
     private ScreenState currentScreen;
     private boolean restoringScreen;
+    private FirebaseAuth firebaseAuth;
+    private FirebaseAuth.AuthStateListener authStateListener;
+    private String boundUid = "";
+    private String pendingRegistrationName = "";
+    private boolean firebaseAdmin;
+    private boolean authModeSignup = true;
+    private boolean firebaseErrorToastShown;
 
     private static final class ScreenState {
         final String route;
@@ -89,8 +102,35 @@ public class MainActivity extends Activity {
         getWindow().setStatusBarColor(C_PAPER);
         getWindow().setNavigationBarColor(C_PAPER);
         getWindow().getDecorView().setSystemUiVisibility(View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR | View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR);
-        CampusStore.items(this);
-        if (CampusStore.profileEmail(this).isEmpty()) showWelcome(); else showHome();
+        if (!FirebaseCloud.isConfigured(this)) {
+            showWelcome();
+            return;
+        }
+        firebaseAuth = FirebaseCloud.auth();
+        authStateListener = auth -> {
+            FirebaseUser user = auth.getCurrentUser();
+            if (user == null) {
+                if (!boundUid.isEmpty()) {
+                    FirebaseCloud.stopSync();
+                    boundUid = "";
+                    firebaseAdmin = false;
+                    CampusStore.useAccount("");
+                    resetScreenHistory();
+                    showWelcome();
+                } else if (currentScreen == null) {
+                    showWelcome();
+                }
+            } else {
+                bindAuthenticatedUser(user);
+            }
+        };
+        firebaseAuth.addAuthStateListener(authStateListener);
+    }
+
+    @Override protected void onDestroy() {
+        if (firebaseAuth != null && authStateListener != null) firebaseAuth.removeAuthStateListener(authStateListener);
+        FirebaseCloud.stopSync();
+        super.onDestroy();
     }
 
     @Override @SuppressWarnings("deprecation") public void onBackPressed() {
@@ -181,22 +221,187 @@ public class MainActivity extends Activity {
         intro.setLineSpacing(dp(4), 1f); LinearLayout.LayoutParams ip = new LinearLayout.LayoutParams(-1, -2); ip.topMargin = dp(14); ip.bottomMargin = dp(26); page.addView(intro, ip);
 
         LinearLayout form = panel(C_SURFACE, 24); form.setPadding(dp(19), dp(20), dp(19), dp(18)); page.addView(form);
-        form.addView(text("Let’s get you started", 18, C_INK, true));
-        form.addView(text("Use your campus email to make a local demo profile.", 13, C_MUTED, false), top(4));
+        form.addView(text(authModeSignup ? "Join your campus" : "Welcome back", 18, C_INK, true));
+        form.addView(text(authModeSignup
+                ? "Create an account to post and find items together."
+                : "Sign in to see your campus board and messages.", 13, C_MUTED, false), top(4));
         EditText name = field("Your name", InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_CAP_WORDS);
+        if (authModeSignup) form.addView(name, top(18));
         EditText email = field("University email", InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_EMAIL_ADDRESS);
-        form.addView(name, top(18)); form.addView(email, top(10));
-        TextView join = button("Continue to CampusFind", C_INK, C_WHITE);
-        LinearLayout.LayoutParams jp = top(15); form.addView(join, jp);
-        join.setOnClickListener(v -> {
-            String n = name.getText().toString().trim(), e = email.getText().toString().trim().toLowerCase(Locale.ROOT);
-            if (n.length() < 2 || !e.contains("@") || !e.contains(".")) { toast("Add your name and a valid email to continue."); return; }
-            CampusStore.saveProfile(this, n, e); resetScreenHistory(); showHome();
+        EditText password = field("Password (at least 6 characters)", InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD);
+        form.addView(email, top(authModeSignup ? 10 : 18));
+        form.addView(password, top(10));
+        TextView action = button(authModeSignup ? "Create account" : "Sign in", C_INK, C_WHITE);
+        form.addView(action, top(15));
+        action.setOnClickListener(v -> authenticate(name, email, password));
+
+        if (!authModeSignup) {
+            TextView reset = text("Forgot your password? Send a reset email", 12, C_SAGE_DARK, true);
+            reset.setGravity(Gravity.CENTER);
+            reset.setOnClickListener(v -> sendPasswordReset(email.getText().toString().trim()));
+            form.addView(reset, top(13));
+        }
+        TextView toggle = text(authModeSignup ? "Already registered? Sign in" : "New to CampusFind? Create an account", 12, C_INK_SOFT, true);
+        toggle.setGravity(Gravity.CENTER);
+        toggle.setOnClickListener(v -> { authModeSignup = !authModeSignup; showWelcome(); });
+        form.addView(toggle, top(15));
+
+        String setupNote = FirebaseCloud.isConfigured(this)
+                ? "Your account and campus reports sync through Firebase."
+                : "Firebase setup needed: add app/google-services.json, enable Email/Password sign-in, and create a Firestore database.";
+        TextView note = text(setupNote, 11, FirebaseCloud.isConfigured(this) ? C_MUTED : C_CLAY, false);
+        note.setGravity(Gravity.CENTER); note.setLineSpacing(dp(3), 1f); form.addView(note, top(14));
+    }
+
+    private void authenticate(EditText nameField, EditText emailField, EditText passwordField) {
+        if (!FirebaseCloud.isConfigured(this)) {
+            new AlertDialog.Builder(this)
+                    .setTitle("Connect a Firebase project")
+                    .setMessage("Add your Firebase app configuration at app/google-services.json, enable Email/Password in Authentication, and create a Firestore database. Then sync Gradle and try again.")
+                    .setPositiveButton("OK", (dialog, which) -> { })
+                    .show();
+            return;
+        }
+        String email = emailField.getText().toString().trim().toLowerCase(Locale.ROOT);
+        String password = passwordField.getText().toString();
+        String name = authModeSignup ? nameField.getText().toString().trim() : "";
+        if (!email.contains("@") || !email.contains(".")) {
+            emailField.setError("Enter a valid email address."); return;
+        }
+        if (authModeSignup && name.length() < 2) {
+            nameField.setError("Add your name."); return;
+        }
+        if (password.length() < 6) {
+            passwordField.setError("Use at least 6 characters."); return;
+        }
+
+        pendingRegistrationName = authModeSignup ? name : "";
+        if (authModeSignup) {
+            FirebaseCloud.auth().createUserWithEmailAndPassword(email, password)
+                    .addOnCompleteListener(this, task -> {
+                        if (!task.isSuccessful()) { pendingRegistrationName = ""; showAuthError(task.getException()); return; }
+                        FirebaseUser user = task.getResult().getUser();
+                        if (user == null) { toast("Account created, but sign-in could not finish. Please sign in."); return; }
+                        UserProfileChangeRequest profile = new UserProfileChangeRequest.Builder()
+                                .setDisplayName(name).build();
+                        user.updateProfile(profile).addOnCompleteListener(this, update -> {
+                            CampusStore.useAccount(user.getUid());
+                            CampusStore.saveProfile(this, name, email);
+                            FirebaseCloud.saveProfile(this, user.getUid(), name, email);
+                            pendingRegistrationName = "";
+                            bindAuthenticatedUser(user);
+                            toast("Your CampusFind account is ready.");
+                        });
+                    });
+        } else {
+            FirebaseCloud.auth().signInWithEmailAndPassword(email, password)
+                    .addOnCompleteListener(this, task -> {
+                        if (!task.isSuccessful()) { showAuthError(task.getException()); return; }
+                        toast("Signed in successfully.");
+                    });
+        }
+    }
+
+    private void sendPasswordReset(String email) {
+        if (!FirebaseCloud.isConfigured(this)) {
+            toast("Connect the Firebase project before requesting a reset email."); return;
+        }
+        if (email == null || !email.contains("@")) {
+            toast("Enter your account email first."); return;
+        }
+        FirebaseCloud.auth().sendPasswordResetEmail(email.trim().toLowerCase(Locale.ROOT))
+                .addOnSuccessListener(ignored -> toast("Password reset email sent."))
+                .addOnFailureListener(this::showAuthError);
+    }
+
+    private void showAuthError(Exception exception) {
+        String message = "Could not complete sign-in. Please try again.";
+        if (exception instanceof FirebaseAuthException) {
+            String code = ((FirebaseAuthException) exception).getErrorCode();
+            switch (code) {
+                case "ERROR_INVALID_EMAIL": message = "That email address is not valid."; break;
+                case "ERROR_EMAIL_ALREADY_IN_USE": message = "An account already uses this email. Sign in instead."; break;
+                case "ERROR_WEAK_PASSWORD": message = "Choose a stronger password with at least 6 characters."; break;
+                case "ERROR_USER_NOT_FOUND": message = "No account was found for that email."; break;
+                case "ERROR_WRONG_PASSWORD":
+                case "ERROR_INVALID_CREDENTIAL": message = "That email and password do not match."; break;
+                case "ERROR_NETWORK_REQUEST_FAILED": message = "Check your internet connection and try again."; break;
+                default:
+                    if (exception.getLocalizedMessage() != null) message = exception.getLocalizedMessage();
+                    break;
+            }
+        } else if (exception != null && exception.getLocalizedMessage() != null) {
+            message = exception.getLocalizedMessage();
+        }
+        toast(message);
+    }
+
+    private void bindAuthenticatedUser(FirebaseUser user) {
+        if (user == null || user.getUid().equals(boundUid)) return;
+        FirebaseCloud.stopSync();
+        boundUid = user.getUid();
+        firebaseAdmin = false;
+        firebaseErrorToastShown = false;
+        CampusStore.useAccount(boundUid);
+        String email = user.getEmail() == null ? "" : user.getEmail().toLowerCase(Locale.ROOT);
+        String name = !pendingRegistrationName.isEmpty() ? pendingRegistrationName : user.getDisplayName();
+        if (name == null) name = "";
+        CampusStore.saveProfile(this, name, email);
+        CampusStore.migrateLegacyReports(this, boundUid, email);
+        if (!name.isEmpty()) FirebaseCloud.saveProfile(this, boundUid, name, email);
+        resetScreenHistory();
+        showHome();
+        startFirebaseSync(boundUid, false);
+
+        final String sessionUid = boundUid;
+        FirebaseCloud.loadProfile(this, sessionUid, storedName -> runOnUiThread(() -> {
+            if (!sessionUid.equals(boundUid)) return;
+            String bestName = storedName;
+            if (bestName == null || bestName.trim().isEmpty()) bestName = user.getDisplayName();
+            if (bestName == null || bestName.trim().isEmpty()) bestName = email.contains("@") ? email.substring(0, email.indexOf('@')) : "Campus member";
+            CampusStore.saveProfile(this, bestName, email);
+            FirebaseCloud.saveProfile(this, sessionUid, bestName, email);
+            refreshCurrentScreen();
+        }));
+
+        user.getIdToken(false).addOnSuccessListener(token -> {
+            boolean admin = Boolean.TRUE.equals(token.getClaims().get("admin"));
+            if (!sessionUid.equals(boundUid) || firebaseAdmin == admin) return;
+            firebaseAdmin = admin;
+            startFirebaseSync(sessionUid, admin);
+            refreshCurrentScreen();
         });
-        TextView local = text("Prototype profile stays on this device. Firebase sign-in can be connected for a shared release.", 11, C_MUTED, false);
-        local.setGravity(Gravity.CENTER); local.setLineSpacing(dp(3), 1f); LinearLayout.LayoutParams lp = top(14); form.addView(local, lp);
-        TextView adminHint = text("Admin preview: admin@campusfind.test", 11, C_SAGE_DARK, true); adminHint.setGravity(Gravity.CENTER);
-        form.addView(adminHint, top(8));
+    }
+
+    private void startFirebaseSync(String uid, boolean admin) {
+        FirebaseCloud.startSync(this, uid, admin,
+                () -> runOnUiThread(this::refreshCurrentScreen),
+                message -> runOnUiThread(() -> {
+                    if (!firebaseErrorToastShown && !isFinishing()) {
+                        firebaseErrorToastShown = true;
+                        toast(message);
+                    }
+                }));
+    }
+
+    private void refreshCurrentScreen() {
+        if (currentScreen == null || "welcome".equals(currentScreen.route) || "report".equals(currentScreen.route)) return;
+        ScreenState current = currentScreen;
+        switch (current.route) {
+            case "home": showHome(); break;
+            case "browse": showBrowse(current.argument); break;
+            case "saved": showSaved(); break;
+            case "profile": showProfile(); break;
+            case "detail":
+                CampusItem item = findItem(current.argument);
+                if (item == null) showHome(); else showDetail(item);
+                break;
+            case "my_reports": showMyReports(); break;
+            case "my_claims": showMyClaims(); break;
+            case "owner_claims": showOwnerClaims(current.argument); break;
+            case "admin": showAdmin(); break;
+            default: showHome(); break;
+        }
     }
 
     private void showHome() {
@@ -343,7 +548,7 @@ public class MainActivity extends Activity {
             }
         }
         LinearLayout actions = row(); actions.setGravity(Gravity.CENTER_VERTICAL); LinearLayout.LayoutParams ap = top(22); page.addView(actions, ap);
-        if (item.type.equals("FOUND") && !item.ownerEmail.equalsIgnoreCase(CampusStore.profileEmail(this)) && "OPEN".equals(item.status)) {
+        if (item.type.equals("FOUND") && !isOwner(item) && "OPEN".equals(item.status)) {
             TextView claim = button("This might be mine", C_INK, C_WHITE); actions.addView(claim, new LinearLayout.LayoutParams(0, dp(50), 1)); claim.setOnClickListener(v -> claimItem(item));
         } else if (item.type.equals("LOST")) {
             TextView own = button("Update my report", C_INK, C_WHITE); actions.addView(own, new LinearLayout.LayoutParams(0, dp(50), 1)); own.setOnClickListener(v -> toast("Report updates are available from your profile."));
@@ -353,7 +558,7 @@ public class MainActivity extends Activity {
         TextView save = button(CampusStore.savedIds(this).contains(item.id) ? "Saved" : "Save", C_SAGE, C_INK);
         LinearLayout.LayoutParams sv = new LinearLayout.LayoutParams(dp(94), dp(50)); sv.leftMargin = dp(9); actions.addView(save, sv);
         save.setOnClickListener(v -> { CampusStore.toggleSaved(this, item.id); showDetail(item); });
-        boolean owner = item.ownerEmail.equalsIgnoreCase(CampusStore.profileEmail(this));
+        boolean owner = isOwner(item);
         if (owner && "FOUND".equals(item.type)) {
             int pendingClaims = countPendingClaims(item.id);
             if (pendingClaims > 0) {
@@ -421,10 +626,10 @@ public class MainActivity extends Activity {
         submit.setOnClickListener(v -> {
             String name = title.getText().toString().trim(), place = location.getText().toString().trim();
             if (name.length()<3 || place.length()<2) { toast("Add an item name and a campus location first."); return; }
-            CampusItem item = new CampusItem(); item.id="item-"+System.currentTimeMillis(); item.type=reportType[0];
+            CampusItem item = new CampusItem(); item.id="item-"+UUID.randomUUID(); item.type=reportType[0];
             item.title=name; item.category=category[0]; item.location=place; item.date=reportDate;
             item.description=description.getText().toString().trim(); item.ownerName=CampusStore.profileName(this);
-            item.ownerEmail=CampusStore.profileEmail(this); item.status="OPEN"; item.createdAt=System.currentTimeMillis();
+            item.ownerEmail=CampusStore.profileEmail(this); item.ownerUid=FirebaseCloud.currentUid(); item.status="OPEN"; item.createdAt=System.currentTimeMillis();
             item.imageUri=reportPhoto == null ? "" : reportPhoto.toString();
             CampusStore.upsertItem(this, item); toast("Your report is on the campus board.");
             screenHistory.clear(); currentScreen = new ScreenState("home", ""); showDetail(item);
@@ -446,11 +651,11 @@ public class MainActivity extends Activity {
         row.addView(identity, new LinearLayout.LayoutParams(0,-2,1));
         TextView edit = button("Edit", Color.rgb(51, 83, 73), C_WHITE); row.addView(edit, new LinearLayout.LayoutParams(dp(59),dp(36)));
         edit.setOnClickListener(v -> editProfile()); profile.addView(row);
-        profile.addView(text("ON-DEVICE PROTOTYPE", 9, Color.rgb(194, 211, 194), true), top(17));
+        profile.addView(text("FIREBASE ACCOUNT", 9, Color.rgb(194, 211, 194), true), top(17));
 
         int myReports=0, myClaims=0;
-        for(CampusItem item:CampusStore.items(this)) if(item.ownerEmail.equalsIgnoreCase(CampusStore.profileEmail(this))) myReports++;
-        for(CampusClaim claim:CampusStore.claims(this)) if(claim.claimantEmail.equalsIgnoreCase(CampusStore.profileEmail(this))) myClaims++;
+        for(CampusItem item:CampusStore.items(this)) if(isOwner(item)) myReports++;
+        for(CampusClaim claim:CampusStore.claims(this)) if(isClaimant(claim)) myClaims++;
         LinearLayout stats=row(); page.addView(stats, top(12)); statTile(stats, String.valueOf(myReports), "my reports", C_SURFACE); View gap=new View(this); stats.addView(gap,new LinearLayout.LayoutParams(dp(8),1)); statTile(stats,String.valueOf(myClaims),"my claims",C_CLAY_LIGHT);
 
         TextView manage = sectionTitle("YOUR ACTIVITY"); page.addView(manage, top(24));
@@ -461,7 +666,7 @@ public class MainActivity extends Activity {
             page.addView(menuRow("check", "Admin review", "Handle claims and tidy the board", () -> showAdmin()), top(9));
         }
         TextView signout = button("Sign out of this device", C_SURFACE, C_CLAY); page.addView(signout, top(23));
-        signout.setOnClickListener(v -> new AlertDialog.Builder(this).setTitle("Sign out?").setMessage("Your local reports will stay on this phone for the demo.").setNegativeButton("Keep me here", (d,w)->{}).setPositiveButton("Sign out", (d,w)->{ CampusStore.clearProfile(this); resetScreenHistory(); showWelcome(); }).show());
+        signout.setOnClickListener(v -> new AlertDialog.Builder(this).setTitle("Sign out?").setMessage("Your account, reports, and claims will stay saved in Firebase.").setNegativeButton("Keep me here", (d,w)->{}).setPositiveButton("Sign out", (d,w)->FirebaseCloud.auth().signOut()).show());
         bottomNote();
     }
 
@@ -470,7 +675,7 @@ public class MainActivity extends Activity {
         startPage(false, ""); addBackMasthead("My reports", this::navigateBack);
         TextView title=text("Things you’ve posted",29,C_INK,true); title.setTypeface(Typeface.create("serif",Typeface.BOLD)); page.addView(title,top(20));
         int count=0;
-        for(CampusItem item:sortedItems(CampusStore.items(this))) if(item.ownerEmail.equalsIgnoreCase(CampusStore.profileEmail(this))) {
+        for(CampusItem item:sortedItems(CampusStore.items(this))) if(isOwner(item)) {
             LinearLayout wrap=column(); wrap.addView(itemCard(item),top(10));
             if ("FOUND".equals(item.type) && countClaims(item.id) > 0) {
                 int pendingClaims = countPendingClaims(item.id);
@@ -491,7 +696,7 @@ public class MainActivity extends Activity {
 
     private void showOwnerClaims(String itemId) {
         CampusItem item=findItem(itemId);
-        if(item==null || !item.ownerEmail.equalsIgnoreCase(CampusStore.profileEmail(this))) {
+        if(item==null || !isOwner(item)) {
             toast("Only the person who posted this item can review its claims.");
             navigateBack();
             return;
@@ -534,7 +739,7 @@ public class MainActivity extends Activity {
         startPage(false, ""); addBackMasthead("My claims", this::navigateBack);
         TextView title=text("Claims in motion",29,C_INK,true); title.setTypeface(Typeface.create("serif",Typeface.BOLD)); page.addView(title,top(20));
         int count=0;
-        for(CampusClaim claim:CampusStore.claims(this)) if(claim.claimantEmail.equalsIgnoreCase(CampusStore.profileEmail(this))) {
+        for(CampusClaim claim:CampusStore.claims(this)) if(isClaimant(claim)) {
             CampusItem item=findItem(claim.itemId); page.addView(claimCard(claim,item,false),top(10)); count++;
         }
         if(count==0) emptyState("No claims to track", "If something in the found reports looks familiar, send a private claim and it’ll appear here.");
@@ -543,7 +748,7 @@ public class MainActivity extends Activity {
     private void showAdmin() {
         enterScreen("admin", "");
         startPage(false, ""); addBackMasthead("Community care", this::navigateBack);
-        TextView eyebrow=text("LOCAL DEMO ADMIN",10,C_CLAY,true); eyebrow.setLetterSpacing(.1f); page.addView(eyebrow,top(22));
+        TextView eyebrow=text("CAMPUS MODERATION",10,C_CLAY,true); eyebrow.setLetterSpacing(.1f); page.addView(eyebrow,top(22));
         TextView title=text("Review with care.",29,C_INK,true); title.setTypeface(Typeface.create("serif",Typeface.BOLD)); page.addView(title,top(4));
         page.addView(text("Claims are private. Confirm ownership using a specific detail before approving a return.",13,C_INK_SOFT,false),top(5));
         page.addView(sectionTitle("PENDING CLAIMS"),top(20)); int pending=0;
@@ -631,7 +836,7 @@ public class MainActivity extends Activity {
     private void claimItem(CampusItem item) {
         for(CampusClaim existing:CampusStore.claims(this)) {
             if(existing.itemId.equals(item.id)
-                    && existing.claimantEmail.equalsIgnoreCase(CampusStore.profileEmail(this))
+                    && isClaimant(existing)
                     && ("PENDING".equals(existing.status)||"VERIFIED".equals(existing.status))) {
                 toast("Your claim is already waiting for the person who posted this item.");
                 return;
@@ -645,24 +850,36 @@ public class MainActivity extends Activity {
             String note=message.getText().toString().trim();if(note.length()<8){message.setError("Write a short message to the poster.");return;}
             for(CampusClaim existing:CampusStore.claims(this)) {
                 if(existing.itemId.equals(item.id)
-                        && existing.claimantEmail.equalsIgnoreCase(CampusStore.profileEmail(this))
+                        && isClaimant(existing)
                         && ("PENDING".equals(existing.status)||"VERIFIED".equals(existing.status))) {
                     toast("Your claim is already waiting for the person who posted this item.");
                     dialog.dismiss(); CampusItem current=findItem(item.id); if(current!=null)showDetail(current);else showHome(); return;
                 }
             }
-            CampusClaim claim=new CampusClaim();claim.id="claim-"+System.currentTimeMillis();claim.itemId=item.id;claim.claimantName=CampusStore.profileName(this);claim.claimantEmail=CampusStore.profileEmail(this);claim.message=note;claim.status="PENDING";claim.createdAt=System.currentTimeMillis();
-            CampusStore.addClaim(this,claim);dialog.dismiss();toast("Your message was sent to the poster.");showDetail(item);
+            CampusClaim claim=new CampusClaim();claim.id="claim-"+UUID.randomUUID();claim.itemId=item.id;claim.claimantName=CampusStore.profileName(this);claim.claimantEmail=CampusStore.profileEmail(this);claim.claimantUid=FirebaseCloud.currentUid();claim.ownerUid=item.ownerUid;claim.message=note;claim.status="PENDING";claim.createdAt=System.currentTimeMillis();
+            CampusStore.addClaim(this,claim,()->runOnUiThread(()->{
+                if(isFinishing())return;
+                toast("Your message was sent to the poster.");
+                CampusItem current=findItem(item.id);if(current!=null)showDetail(current);
+            }));
+            dialog.dismiss();toast("Sending your message…");
         }));dialog.show();
     }
 
     private void editProfile() {
         EditText name=field("Your name",InputType.TYPE_CLASS_TEXT|InputType.TYPE_TEXT_FLAG_CAP_WORDS);name.setText(CampusStore.profileName(this));
-        EditText email=field("University email",InputType.TYPE_CLASS_TEXT|InputType.TYPE_TEXT_VARIATION_EMAIL_ADDRESS);email.setText(CampusStore.profileEmail(this));
-        LinearLayout form=column();form.addView(name);form.addView(email,top(9));
+        LinearLayout form=column();form.addView(name);
         new AlertDialog.Builder(this).setTitle("Your profile").setView(form).setNegativeButton("Cancel",(d,w)->{}).setPositiveButton("Save",(d,w)->{
-            String n=name.getText().toString().trim(),e=email.getText().toString().trim().toLowerCase(Locale.ROOT);
-            if(n.length()>1&&e.contains("@")){CampusStore.saveProfile(this,n,e);showProfile();}else toast("Please check your name and email.");
+            String n=name.getText().toString().trim(),e=CampusStore.profileEmail(this);
+            if(n.length()>1){
+                CampusStore.saveProfile(this,n,e);
+                FirebaseUser user=FirebaseCloud.auth().getCurrentUser();
+                if(user!=null) {
+                    user.updateProfile(new UserProfileChangeRequest.Builder().setDisplayName(n).build());
+                    FirebaseCloud.saveProfile(this,user.getUid(),n,e);
+                }
+                showProfile();
+            } else toast("Please add your name.");
         }).show();
     }
 
@@ -672,7 +889,7 @@ public class MainActivity extends Activity {
                 .setMessage("It will be removed from the campus board, saved items, and claim list. You can’t undo this.")
                 .setNegativeButton("Keep post", (dialog, which) -> { })
                 .setPositiveButton("Remove post", (dialog, which) -> {
-                    boolean removed = CampusStore.deleteItem(this, item.id, CampusStore.profileEmail(this));
+                    boolean removed = CampusStore.deleteItem(this, item.id, FirebaseCloud.currentUid());
                     if (removed) {
                         toast("Post removed from CampusFind.");
                         onRemoved.run();
@@ -688,16 +905,15 @@ public class MainActivity extends Activity {
     }
 
     private void updateClaimStatus(String id,String status) {
-        ArrayList<CampusClaim> all=CampusStore.claims(this);for(CampusClaim c:all)if(c.id.equals(id)){c.status=status;break;}CampusStore.saveClaims(this,all);
+        for(CampusClaim claim:CampusStore.claims(this)) if(claim.id.equals(id)){claim.status=status;CampusStore.upsertClaim(this,claim);break;}
     }
 
     private void chooseClaimant(CampusItem item,CampusClaim winner) {
         ArrayList<CampusClaim> all=CampusStore.claims(this);
         for(CampusClaim claim:all) if(claim.itemId.equals(item.id)) {
-            if(claim.id.equals(winner.id)) claim.status="VERIFIED";
-            else if("PENDING".equals(claim.status)) claim.status="REJECTED";
+            if(claim.id.equals(winner.id)) { claim.status="VERIFIED"; CampusStore.upsertClaim(this,claim); }
+            else if("PENDING".equals(claim.status)) { claim.status="REJECTED"; CampusStore.upsertClaim(this,claim); }
         }
-        CampusStore.saveClaims(this,all);
         item.status="VERIFIED";
         CampusStore.upsertItem(this,item);
         toast("You chose "+winner.claimantName+". Other pending claims were declined.");
@@ -708,10 +924,9 @@ public class MainActivity extends Activity {
     private void markItemClaimed(CampusItem item,CampusClaim winner) {
         ArrayList<CampusClaim> all=CampusStore.claims(this);
         for(CampusClaim claim:all) if(claim.itemId.equals(item.id)) {
-            if(claim.id.equals(winner.id)) claim.status="RETURNED";
-            else if("PENDING".equals(claim.status)) claim.status="REJECTED";
+            if(claim.id.equals(winner.id)) { claim.status="RETURNED"; CampusStore.upsertClaim(this,claim); }
+            else if("PENDING".equals(claim.status)) { claim.status="REJECTED"; CampusStore.upsertClaim(this,claim); }
         }
-        CampusStore.saveClaims(this,all);
         item.status="RETURNED";
         CampusStore.upsertItem(this,item);
         toast("Marked as claimed. The post is removed from listings.");
@@ -879,7 +1094,19 @@ public class MainActivity extends Activity {
     private String dayGreeting() { int hour=Calendar.getInstance().get(Calendar.HOUR_OF_DAY);return hour<12?"Good morning":hour<17?"Good afternoon":"Good evening"; }
     private String firstName(String name) { String n=name==null?"there":name.trim();int i=n.indexOf(' ');return i>0?n.substring(0,i):n; }
     private String initials(String name) { if(name==null||name.trim().isEmpty())return "CF";String[] p=name.trim().split("\\s+");return (p[0].substring(0,1)+(p.length>1?p[p.length-1].substring(0,1):"")).toUpperCase(Locale.ROOT); }
-    private boolean isAdmin() { return "admin@campusfind.test".equalsIgnoreCase(CampusStore.profileEmail(this)); }
+    private boolean isAdmin() { return firebaseAdmin; }
+    private boolean isOwner(CampusItem item) {
+        if (item == null) return false;
+        String uid = FirebaseCloud.currentUid();
+        if (!item.ownerUid.isEmpty()) return item.ownerUid.equals(uid);
+        return !uid.isEmpty() && item.ownerEmail.equalsIgnoreCase(CampusStore.profileEmail(this));
+    }
+    private boolean isClaimant(CampusClaim claim) {
+        if (claim == null) return false;
+        String uid = FirebaseCloud.currentUid();
+        if (!claim.claimantUid.isEmpty()) return claim.claimantUid.equals(uid);
+        return !uid.isEmpty() && claim.claimantEmail.equalsIgnoreCase(CampusStore.profileEmail(this));
+    }
     private ArrayList<CampusItem> activeItems(ArrayList<CampusItem> items) {
         ArrayList<CampusItem> active=sortedItems(items);
         active.removeIf(item->!"OPEN".equals(item.status)&&!"CLAIM_PENDING".equals(item.status));

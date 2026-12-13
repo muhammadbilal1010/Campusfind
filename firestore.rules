@@ -1,0 +1,64 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function signedIn() {
+      return request.auth != null;
+    }
+
+    function isCampusAdmin() {
+      return signedIn() && request.auth.token.admin == true;
+    }
+
+    match /users/{userId} {
+      allow read: if signedIn() && request.auth.uid == userId;
+      allow create, update: if signedIn()
+        && request.auth.uid == userId
+        && request.resource.data.uid == request.auth.uid
+        && request.resource.data.email == request.auth.token.email;
+      allow delete: if signedIn() && request.auth.uid == userId;
+    }
+
+    match /items/{itemId} {
+      allow read: if signedIn();
+      allow create: if signedIn()
+        && request.resource.data.ownerUid == request.auth.uid;
+      allow update: if signedIn()
+        && (resource.data.ownerUid == request.auth.uid || isCampusAdmin())
+        && request.resource.data.ownerUid == resource.data.ownerUid;
+      allow delete: if signedIn()
+        && (resource.data.ownerUid == request.auth.uid || isCampusAdmin());
+    }
+
+    match /claims/{claimId} {
+      // Claim queries must filter by claimantUid or ownerUid; admins use a custom auth claim.
+      allow read: if signedIn()
+        && (isCampusAdmin()
+          || resource.data.claimantUid == request.auth.uid
+          || resource.data.ownerUid == request.auth.uid);
+
+      allow create: if signedIn()
+        && request.resource.data.claimantUid == request.auth.uid
+        && request.resource.data.claimantEmail == request.auth.token.email
+        && request.resource.data.status == 'PENDING'
+        && request.resource.data.message is string
+        && request.resource.data.message.size() >= 8
+        && exists(/databases/$(database)/documents/items/$(request.resource.data.itemId))
+        && get(/databases/$(database)/documents/items/$(request.resource.data.itemId)).data.ownerUid
+          == request.resource.data.ownerUid
+        && get(/databases/$(database)/documents/items/$(request.resource.data.itemId)).data.status == 'OPEN';
+
+      allow update: if signedIn()
+        && (resource.data.ownerUid == request.auth.uid || isCampusAdmin())
+        && request.resource.data.ownerUid == resource.data.ownerUid
+        && request.resource.data.claimantUid == resource.data.claimantUid
+        && request.resource.data.itemId == resource.data.itemId
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status'])
+        && request.resource.data.status in ['PENDING', 'VERIFIED', 'RETURNED', 'REJECTED'];
+
+      allow delete: if signedIn()
+        && (resource.data.ownerUid == request.auth.uid
+          || resource.data.claimantUid == request.auth.uid
+          || isCampusAdmin());
+    }
+  }
+}

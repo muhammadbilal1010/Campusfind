@@ -1,4 +1,3 @@
-
 package com.campusfind;
 
 import android.content.Context;
@@ -11,62 +10,94 @@ import org.json.JSONObject;
 import java.text.SimpleDateFormat;
 import java.util.ArrayList;
 import java.util.Date;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Set;
 
+/** Small account-scoped cache for offline display; Firestore remains the shared source of truth. */
 public final class CampusStore {
-    private static final String PREFS = "campusfind_local_v1";
+    private static final String LEGACY_PREFS = "campusfind_local_v1";
     private static final String ITEMS = "items";
     private static final String CLAIMS = "claims";
-    private static final String STARTER_REPORTS_ADDED = "starter_reports_v1_added";
+    private static String activeUid = "";
+
     private CampusStore() { }
 
+    public static void useAccount(String uid) {
+        activeUid = uid == null ? "" : uid;
+    }
+
     private static SharedPreferences prefs(Context context) {
-        return context.getSharedPreferences(PREFS, Context.MODE_PRIVATE);
+        String name = activeUid.isEmpty() ? LEGACY_PREFS : "campusfind_account_" + activeUid;
+        return context.getSharedPreferences(name, Context.MODE_PRIVATE);
     }
 
     public static String profileName(Context context) { return prefs(context).getString("profile_name", ""); }
     public static String profileEmail(Context context) { return prefs(context).getString("profile_email", ""); }
+
     public static void saveProfile(Context context, String name, String email) {
         prefs(context).edit().putString("profile_name", name).putString("profile_email", email).apply();
     }
+
     public static void clearProfile(Context context) {
         prefs(context).edit().remove("profile_name").remove("profile_email").apply();
     }
 
+    /** Imports only reports authored by the account that just authenticated. */
+    public static void migrateLegacyReports(Context context, String uid, String email) {
+        SharedPreferences legacy = context.getSharedPreferences(LEGACY_PREFS, Context.MODE_PRIVATE);
+        String raw = legacy.getString(ITEMS, "[]");
+        ArrayList<CampusItem> current = items(context);
+        Map<String, CampusItem> existing = new HashMap<>();
+        for (CampusItem item : current) existing.put(item.id, item);
+        ArrayList<CampusItem> toUpload = new ArrayList<>();
+        try {
+            JSONArray oldItems = new JSONArray(raw);
+            for (int i = 0; i < oldItems.length(); i++) {
+                CampusItem item = CampusItem.fromJson(oldItems.getJSONObject(i));
+                if (item.id.startsWith("demo-") || item.id.startsWith("sample-")) continue;
+                if (!item.ownerEmail.equalsIgnoreCase(email)) continue;
+                item.ownerUid = uid;
+                if (existing.containsKey(item.id)) {
+                    current.set(current.indexOf(existing.get(item.id)), item);
+                } else {
+                    current.add(0, item);
+                }
+                toUpload.add(item);
+            }
+        } catch (JSONException ignored) { }
+
+        saveItems(context, current);
+        for (CampusItem item : toUpload) FirebaseCloud.saveItem(context, item,
+                () -> removeLegacyReport(context, item.id));
+    }
+
+    private static void removeLegacyReport(Context context, String id) {
+        SharedPreferences legacy = context.getSharedPreferences(LEGACY_PREFS, Context.MODE_PRIVATE);
+        JSONArray retained = new JSONArray();
+        try {
+            JSONArray oldItems = new JSONArray(legacy.getString(ITEMS, "[]"));
+            for (int i = 0; i < oldItems.length(); i++) {
+                JSONObject item = oldItems.getJSONObject(i);
+                if (!id.equals(item.optString("id"))) retained.put(item);
+            }
+        } catch (JSONException ignored) { }
+        legacy.edit().putString(ITEMS, retained.toString()).apply();
+    }
+
     public static ArrayList<CampusItem> items(Context context) {
         SharedPreferences p = prefs(context);
-        String raw = p.getString(ITEMS, null);
         ArrayList<CampusItem> result = new ArrayList<>();
-        if (raw != null) {
-            try {
-                JSONArray array = new JSONArray(raw);
-                for (int i = 0; i < array.length(); i++) result.add(CampusItem.fromJson(array.getJSONObject(i)));
-            } catch (JSONException ignored) {
-                result.clear();
-            }
-        }
+        try {
+            JSONArray array = new JSONArray(p.getString(ITEMS, "[]"));
+            for (int i = 0; i < array.length(); i++) result.add(CampusItem.fromJson(array.getJSONObject(i)));
+        } catch (JSONException ignored) { }
 
-        boolean removedOldSamples = result.removeIf(item -> item.id.startsWith("sample-"));
-        boolean restoredMultiClaimAvailability = false;
-        for (CampusItem item : result) {
-            if ("CLAIM_PENDING".equals(item.status)) {
-                item.status = "OPEN";
-                restoredMultiClaimAvailability = true;
-            }
-        }
-        boolean addedStarterReports = false;
-        if (!p.getBoolean(STARTER_REPORTS_ADDED, false)) {
-            for (CampusItem starter : starterReports()) {
-                boolean exists = false;
-                for (CampusItem current : result) if (current.id.equals(starter.id)) { exists = true; break; }
-                if (!exists) { result.add(starter); addedStarterReports = true; }
-            }
-            p.edit().putBoolean(STARTER_REPORTS_ADDED, true).apply();
-        }
-        if (raw == null || removedOldSamples || restoredMultiClaimAvailability || addedStarterReports) saveItems(context, result);
-        if (removedOldSamples) removeDemoReferences(context);
+        boolean removedDemoData = result.removeIf(item -> item.id.startsWith("sample-")
+                || item.id.startsWith("demo-found-") || item.id.startsWith("demo-lost-"));
+        if (removedDemoData) saveItems(context, result);
         return result;
     }
 
@@ -76,20 +107,36 @@ public final class CampusStore {
         prefs(context).edit().putString(ITEMS, array.toString()).apply();
     }
 
-    public static void upsertItem(Context context, CampusItem item) {
-        ArrayList<CampusItem> items = items(context);
-        boolean replaced = false;
-        for (int i = 0; i < items.size(); i++) if (items.get(i).id.equals(item.id)) { items.set(i, item); replaced = true; break; }
-        if (!replaced) items.add(0, item);
-        saveItems(context, items);
+    public static void replaceRemoteItems(Context context, ArrayList<CampusItem> remote) {
+        ArrayList<CampusItem> previous = items(context);
+        Map<String, String> localPhotos = new HashMap<>();
+        for (CampusItem item : previous) {
+            if (!item.imageUri.isEmpty() && !item.imageUri.startsWith("https://")) localPhotos.put(item.id, item.imageUri);
+        }
+        for (CampusItem item : remote) {
+            if (item.imageUri.isEmpty() && localPhotos.containsKey(item.id)) item.imageUri = localPhotos.get(item.id);
+        }
+        saveItems(context, remote);
     }
 
-    public static boolean deleteItem(Context context, String id, String requesterEmail) {
+    public static void upsertItem(Context context, CampusItem item) {
+        if (item.ownerUid.isEmpty()) item.ownerUid = FirebaseCloud.currentUid();
+        ArrayList<CampusItem> items = items(context);
+        boolean replaced = false;
+        for (int i = 0; i < items.size(); i++) {
+            if (items.get(i).id.equals(item.id)) { items.set(i, item); replaced = true; break; }
+        }
+        if (!replaced) items.add(0, item);
+        saveItems(context, items);
+        FirebaseCloud.saveItem(context, item);
+    }
+
+    public static boolean deleteItem(Context context, String id, String requesterUid) {
         ArrayList<CampusItem> items = items(context);
         boolean canDelete = false;
         for (int i = 0; i < items.size(); i++) {
             CampusItem item = items.get(i);
-            if (item.id.equals(id) && item.ownerEmail.equalsIgnoreCase(requesterEmail)) {
+            if (item.id.equals(id) && !requesterUid.isEmpty() && item.ownerUid.equals(requesterUid)) {
                 items.remove(i);
                 canDelete = true;
                 break;
@@ -101,22 +148,15 @@ public final class CampusStore {
         Set<String> saved = savedIds(context);
         saved.remove(id);
         prefs(context).edit().putStringSet("saved_ids", saved).apply();
+        FirebaseCloud.saveSavedIds(context, saved);
 
         ArrayList<CampusClaim> claims = claims(context);
         claims.removeIf(claim -> claim.itemId.equals(id));
         saveClaims(context, claims);
+        FirebaseCloud.deleteItem(context, id);
         return true;
     }
 
-    private static void removeDemoReferences(Context context) {
-        Set<String> saved = savedIds(context);
-        saved.removeIf(id -> id.startsWith("sample-"));
-        prefs(context).edit().putStringSet("saved_ids", saved).apply();
-
-        ArrayList<CampusClaim> claims = claims(context);
-        claims.removeIf(claim -> claim.itemId.startsWith("sample-"));
-        saveClaims(context, claims);
-    }
     public static ArrayList<CampusClaim> claims(Context context) {
         ArrayList<CampusClaim> result = new ArrayList<>();
         try {
@@ -126,44 +166,57 @@ public final class CampusStore {
         return result;
     }
 
+    /** Local cache write; call upsertClaim when this change should be sent to Firestore. */
     public static void saveClaims(Context context, ArrayList<CampusClaim> claims) {
         JSONArray array = new JSONArray();
         for (CampusClaim claim : claims) try { array.put(claim.toJson()); } catch (JSONException ignored) { }
         prefs(context).edit().putString(CLAIMS, array.toString()).apply();
     }
 
+    public static void replaceRemoteClaims(Context context, ArrayList<CampusClaim> claims) {
+        saveClaims(context, claims);
+    }
+
+    public static void upsertClaim(Context context, CampusClaim claim) {
+        upsertClaim(context, claim, null);
+    }
+
+    public static void upsertClaim(Context context, CampusClaim claim, Runnable onSynced) {
+        if (claim.claimantUid.isEmpty()) claim.claimantUid = FirebaseCloud.currentUid();
+        ArrayList<CampusClaim> claims = claims(context);
+        boolean replaced = false;
+        for (int i = 0; i < claims.size(); i++) {
+            if (claims.get(i).id.equals(claim.id)) { claims.set(i, claim); replaced = true; break; }
+        }
+        if (!replaced) claims.add(0, claim);
+        saveClaims(context, claims);
+        FirebaseCloud.saveClaim(context, claim, onSynced);
+    }
+
     public static void addClaim(Context context, CampusClaim claim) {
-        ArrayList<CampusClaim> claims = claims(context); claims.add(0, claim); saveClaims(context, claims);
+        upsertClaim(context, claim);
+    }
+
+    public static void addClaim(Context context, CampusClaim claim, Runnable onSent) {
+        upsertClaim(context, claim, onSent);
     }
 
     public static Set<String> savedIds(Context context) {
         return new HashSet<>(prefs(context).getStringSet("saved_ids", new HashSet<>()));
     }
+
+    public static void replaceRemoteSavedIds(Context context, Set<String> ids) {
+        prefs(context).edit().putStringSet("saved_ids", new HashSet<>(ids)).apply();
+    }
+
     public static void toggleSaved(Context context, String id) {
         Set<String> saved = savedIds(context);
         if (!saved.add(id)) saved.remove(id);
         prefs(context).edit().putStringSet("saved_ids", saved).apply();
+        FirebaseCloud.saveSavedIds(context, saved);
     }
 
     public static String today() {
         return new SimpleDateFormat("d MMM yyyy", Locale.getDefault()).format(new Date());
-    }
-
-    private static CampusItem seed(String id, String type, String title, String category, String detail, String place, String date, long daysAgo) {
-        CampusItem item = new CampusItem();
-        item.id = id; item.type = type; item.title = title; item.category = category;
-        item.description = detail; item.location = place; item.date = date;
-        item.ownerName = "CampusFind community"; item.ownerEmail = "admin@campusfind.test";
-        item.status = "OPEN"; item.createdAt = System.currentTimeMillis() - daysAgo * 86400000L;
-        return item;
-    }
-
-    private static ArrayList<CampusItem> starterReports() {
-        ArrayList<CampusItem> data = new ArrayList<>();
-        data.add(seed("demo-found-1", "FOUND", "Silver USB-C charger", "Electronics", "Found beside the window tables. One small mark on the connector is kept for verification.", "Central Library", "Today", 0));
-        data.add(seed("demo-found-2", "FOUND", "Blue student cardholder", "Campus ID", "Found near the noticeboard. The printed name is kept private for ownership checks.", "Student Centre", "Today", 0));
-        data.add(seed("demo-lost-1", "LOST", "Silver laptop charger", "Electronics", "65W USB-C wall adapter. A small mark on its connector can verify it.", "Central Library", "Today", 0));
-        data.add(seed("demo-lost-2", "LOST", "Blue ID cardholder", "Campus ID", "Blue holder with a campus ID inside. I can confirm the printed name privately.", "Student Centre", "Yesterday", 1));
-        return data;
     }
 }
