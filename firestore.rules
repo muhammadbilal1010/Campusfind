@@ -27,6 +27,21 @@ service cloud.firestore {
         && request.resource.data.ownerUid == resource.data.ownerUid;
       allow delete: if signedIn()
         && (resource.data.ownerUid == request.auth.uid || isCampusAdmin());
+
+      match /photos/{photoId} {
+        allow read: if signedIn();
+        allow create, update: if signedIn()
+          && request.resource.data.keys().hasOnly(['ownerUid', 'contentType', 'imageBase64', 'updatedAt'])
+          && request.resource.data.ownerUid == request.auth.uid
+          && request.resource.data.contentType == 'image/jpeg'
+          && request.resource.data.imageBase64 is string
+          && request.resource.data.imageBase64.size() > 0
+          && request.resource.data.imageBase64.size() <= 650000
+          && request.resource.data.updatedAt is int
+          && get(/databases/$(database)/documents/items/$(itemId)).data.ownerUid == request.auth.uid;
+        allow delete: if signedIn()
+          && get(/databases/$(database)/documents/items/$(itemId)).data.ownerUid == request.auth.uid;
+      }
     }
 
     match /claims/{claimId} {

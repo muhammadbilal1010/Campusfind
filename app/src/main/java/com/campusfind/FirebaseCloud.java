@@ -1,7 +1,12 @@
 package com.campusfind;
 
 import android.content.Context;
+import android.graphics.Bitmap;
+import android.graphics.BitmapFactory;
+import android.net.Uri;
 import android.util.Log;
+import android.util.Base64;
+import android.widget.ImageView;
 
 import com.google.firebase.FirebaseApp;
 import com.google.firebase.auth.FirebaseAuth;
@@ -14,11 +19,19 @@ import com.google.firebase.firestore.SetOptions;
 import com.google.firebase.firestore.WriteBatch;
 
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.io.ByteArrayOutputStream;
+import java.io.IOException;
+import java.io.InputStream;
+import java.net.HttpURLConnection;
+import java.net.URL;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 
 /** Firebase authentication helpers and live Firestore synchronization for the campus board. */
 public final class FirebaseCloud {
@@ -35,6 +48,10 @@ public final class FirebaseCloud {
     }
 
     private static final String TAG = "CampusFindFirebase";
+    private static final int MAX_FIRESTORE_PHOTO_BYTES = 450_000;
+    private static final int MAX_PHOTO_SIDE = 1280;
+    private static final ExecutorService photoExecutor = Executors.newFixedThreadPool(2);
+    private static final Set<String> photoUploadsInFlight = Collections.synchronizedSet(new HashSet<>());
     private static final Map<String, ListenerRegistration> ownerClaimListeners = new HashMap<>();
     private static final Map<String, Map<String, CampusClaim>> claimSources = new HashMap<>();
     private static ListenerRegistration itemListener;
@@ -114,9 +131,155 @@ public final class FirebaseCloud {
     public static void saveItem(Context context, CampusItem item, Runnable onSaved) {
         String uid = currentUid();
         if (uid.isEmpty() || item.id.isEmpty() || (!uid.equals(item.ownerUid) && !syncedAdmin)) return;
+        if (isDevicePhoto(item.imageUri)) {
+            if (!photoUploadsInFlight.add(item.id)) return;
+            String localUri = item.imageUri;
+            FirebaseFirestore.getInstance().collection("items").document(item.id).set(item.toMap())
+                    .addOnSuccessListener(ignored -> uploadItemPhoto(context.getApplicationContext(), item,
+                            Uri.parse(localUri), onSaved))
+                    .addOnFailureListener(error -> {
+                        photoUploadsInFlight.remove(item.id);
+                        reportFailure("Report could not be synced", error);
+                    });
+            return;
+        }
         FirebaseFirestore.getInstance().collection("items").document(item.id).set(item.toMap())
                 .addOnSuccessListener(ignored -> { if (onSaved != null) onSaved.run(); })
                 .addOnFailureListener(error -> reportFailure("Report could not be synced", error));
+    }
+
+    private static boolean isDevicePhoto(String value) {
+        return value != null && (value.startsWith("content://") || value.startsWith("file://"));
+    }
+
+    private static void uploadItemPhoto(Context context, CampusItem item, Uri source, Runnable onSaved) {
+        photoExecutor.execute(() -> {
+            byte[] jpeg;
+            try {
+                jpeg = compressPhoto(context, source);
+            } catch (IOException | OutOfMemoryError error) {
+                photoUploadsInFlight.remove(item.id);
+                reportFailure("Photo could not be prepared", error instanceof Exception
+                        ? (Exception) error : new IOException("The selected image is too large to process."));
+                return;
+            }
+
+            Map<String, Object> photo = new HashMap<>();
+            photo.put("ownerUid", item.ownerUid);
+            photo.put("contentType", "image/jpeg");
+            photo.put("imageBase64", Base64.encodeToString(jpeg, Base64.NO_WRAP));
+            photo.put("updatedAt", System.currentTimeMillis());
+            FirebaseFirestore db = FirebaseFirestore.getInstance();
+            db.collection("items").document(item.id).collection("photos").document("main").set(photo)
+                    .addOnSuccessListener(ignored -> {
+                        item.imageUri = CampusItem.FIRESTORE_PHOTO_MARKER;
+                        CampusStore.updateItemImageReference(context, item.id, item.imageUri);
+                        db.collection("items").document(item.id).set(item.toMap())
+                                .addOnSuccessListener(saved -> {
+                                    photoUploadsInFlight.remove(item.id);
+                                    if (onSaved != null) onSaved.run();
+                                })
+                                .addOnFailureListener(error -> {
+                                    photoUploadsInFlight.remove(item.id);
+                                    reportFailure("Report photo was saved but the report could not be updated", error);
+                                });
+                    })
+                    .addOnFailureListener(error -> {
+                        photoUploadsInFlight.remove(item.id);
+                        reportFailure("Photo could not be saved to Firestore", error);
+                    });
+        });
+    }
+
+    private static byte[] compressPhoto(Context context, Uri uri) throws IOException {
+        BitmapFactory.Options bounds = new BitmapFactory.Options();
+        bounds.inJustDecodeBounds = true;
+        try (InputStream input = context.getContentResolver().openInputStream(uri)) {
+            if (input == null) throw new IOException("The selected image could not be opened.");
+            BitmapFactory.decodeStream(input, null, bounds);
+        }
+        if (bounds.outWidth <= 0 || bounds.outHeight <= 0) throw new IOException("The selected file is not a readable image.");
+
+        int sample = 1;
+        while (bounds.outWidth / sample > MAX_PHOTO_SIDE * 2 || bounds.outHeight / sample > MAX_PHOTO_SIDE * 2) sample *= 2;
+        BitmapFactory.Options options = new BitmapFactory.Options();
+        options.inSampleSize = sample;
+        Bitmap bitmap;
+        try (InputStream input = context.getContentResolver().openInputStream(uri)) {
+            if (input == null) throw new IOException("The selected image could not be opened.");
+            bitmap = BitmapFactory.decodeStream(input, null, options);
+        }
+        if (bitmap == null) throw new IOException("The selected file is not a readable image.");
+
+        try {
+            while (true) {
+                for (int quality = 82; quality >= 52; quality -= 10) {
+                    ByteArrayOutputStream output = new ByteArrayOutputStream();
+                    bitmap.compress(Bitmap.CompressFormat.JPEG, quality, output);
+                    if (output.size() <= MAX_FIRESTORE_PHOTO_BYTES) return output.toByteArray();
+                }
+                int width = Math.max(1, (int) (bitmap.getWidth() * 0.75f));
+                int height = Math.max(1, (int) (bitmap.getHeight() * 0.75f));
+                if (width < 160 || height < 160) throw new IOException("The selected image is too large to store safely.");
+                Bitmap smaller = Bitmap.createScaledBitmap(bitmap, width, height, true);
+                if (smaller != bitmap) bitmap.recycle();
+                bitmap = smaller;
+            }
+        } finally {
+            if (!bitmap.isRecycled()) bitmap.recycle();
+        }
+    }
+
+    public static void loadItemPhoto(CampusItem item, ImageView target) {
+        if (item == null || target == null || item.imageUri == null) return;
+        String reference = item.imageUri;
+        String tag = item.id + "|" + reference;
+        target.setTag(tag);
+        if (reference.startsWith("firestore://")) {
+            FirebaseFirestore.getInstance().collection("items").document(item.id)
+                    .collection("photos").document("main").get()
+                    .addOnSuccessListener(document -> {
+                        String encoded = document.getString("imageBase64");
+                        if (encoded == null || encoded.isEmpty()) return;
+                        photoExecutor.execute(() -> {
+                            try {
+                                byte[] bytes = Base64.decode(encoded, Base64.NO_WRAP);
+                                Bitmap bitmap = BitmapFactory.decodeByteArray(bytes, 0, bytes.length);
+                                showLoadedPhoto(target, tag, bitmap);
+                            } catch (IllegalArgumentException error) {
+                                Log.w(TAG, "Stored photo data was invalid", error);
+                            }
+                        });
+                    })
+                    .addOnFailureListener(error -> Log.w(TAG, "Photo could not be loaded", error));
+        } else if (reference.startsWith("https://")) {
+            photoExecutor.execute(() -> {
+                HttpURLConnection connection = null;
+                try {
+                    connection = (HttpURLConnection) new URL(reference).openConnection();
+                    connection.setConnectTimeout(10000);
+                    connection.setReadTimeout(15000);
+                    connection.setInstanceFollowRedirects(true);
+                    Bitmap bitmap;
+                    try (InputStream input = connection.getInputStream()) {
+                        bitmap = BitmapFactory.decodeStream(input);
+                    }
+                    showLoadedPhoto(target, tag, bitmap);
+                } catch (IOException error) {
+                    Log.w(TAG, "Remote photo could not be loaded", error);
+                } finally {
+                    if (connection != null) connection.disconnect();
+                }
+            });
+        }
+    }
+
+    private static void showLoadedPhoto(ImageView target, String tag, Bitmap bitmap) {
+        if (bitmap == null) return;
+        target.post(() -> {
+            if (tag.equals(target.getTag())) target.setImageBitmap(bitmap);
+            else bitmap.recycle();
+        });
     }
 
     public static void saveClaim(Context context, CampusClaim claim) {
@@ -207,6 +370,9 @@ public final class FirebaseCloud {
                 if (data != null) items.add(CampusItem.fromMap(document.getId(), data));
             }
             CampusStore.replaceRemoteItems(appContext, items);
+            for (CampusItem cached : CampusStore.items(appContext)) {
+                if (syncedUid.equals(cached.ownerUid) && isDevicePhoto(cached.imageUri)) saveItem(appContext, cached);
+            }
             updateOwnerClaimListeners(db, items);
             notifyChanged();
         });
@@ -250,7 +416,11 @@ public final class FirebaseCloud {
         int end = Math.min(offset + 450, documents.size());
         for (int i = offset; i < end; i++) batch.delete(documents.get(i).getReference());
         boolean finalPage = end >= documents.size();
-        if (finalPage) batch.delete(db.collection("items").document(itemId));
+        if (finalPage) {
+            com.google.firebase.firestore.DocumentReference item = db.collection("items").document(itemId);
+            batch.delete(item.collection("photos").document("main"));
+            batch.delete(item);
+        }
         batch.commit().addOnSuccessListener(ignored -> {
             if (!finalPage) deleteClaimPage(db, itemId, documents, end);
         }).addOnFailureListener(error -> reportFailure("The post could not be removed from the server", error));

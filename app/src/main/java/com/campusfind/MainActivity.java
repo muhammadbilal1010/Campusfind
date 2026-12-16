@@ -682,7 +682,11 @@ public class MainActivity extends Activity {
         description.setLineSpacing(dp(4), 1f); page.addView(description, top(18));
         if (!item.imageUri.isEmpty()) {
             ImageView photo = new ImageView(this); photo.setScaleType(ImageView.ScaleType.CENTER_CROP);
-            try { photo.setImageURI(Uri.parse(item.imageUri)); } catch (Exception ignored) { }
+            if (item.imageUri.startsWith("firestore://") || item.imageUri.startsWith("https://")) {
+                FirebaseCloud.loadItemPhoto(item, photo);
+            } else {
+                try { photo.setImageURI(Uri.parse(item.imageUri)); } catch (Exception ignored) { }
+            }
             LinearLayout.LayoutParams ph = top(14); ph.height = dp(210); page.addView(photo, ph);
         }
 
@@ -784,7 +788,13 @@ public class MainActivity extends Activity {
             item.description=description.getText().toString().trim(); item.ownerName=CampusStore.profileName(this);
             item.ownerEmail=CampusStore.profileEmail(this); item.ownerUid=FirebaseCloud.currentUid(); item.status="OPEN"; item.createdAt=System.currentTimeMillis();
             item.imageUri=reportPhoto == null ? "" : reportPhoto.toString();
-            CampusStore.upsertItem(this, item); toast("Your report is on the campus board.");
+            boolean hasPhoto = reportPhoto != null;
+            CampusStore.upsertItem(this, item, () -> runOnUiThread(() -> {
+                if (!isFinishing()) toast(hasPhoto
+                        ? "Your report and photo are on the campus board."
+                        : "Your report is on the campus board.");
+            }));
+            toast(hasPhoto ? "Saving your report and photo…" : "Saving your report…");
             screenHistory.clear(); currentScreen = new ScreenState("home", ""); showDetail(item);
         });
     }

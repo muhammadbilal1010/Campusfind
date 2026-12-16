@@ -7,6 +7,7 @@ import java.util.HashMap;
 import java.util.Map;
 
 public class CampusItem {
+    public static final String FIRESTORE_PHOTO_MARKER = "firestore://photo";
     public String id = "";
     public String type = "FOUND";
     public String title = "";
@@ -39,8 +40,9 @@ public class CampusItem {
         out.put("location", location); out.put("date", date); out.put("ownerName", ownerName);
         // The poster's email stays private; ownership checks use the Firebase UID.
         out.put("ownerUid", ownerUid);
-        // Device-only content URIs cannot be opened on another user's phone.
-        out.put("status", status); out.put("imageUri", imageUri.startsWith("https://") ? imageUri : "");
+        // Only shared photo references belong in Firestore; device-only content URIs stay local.
+        out.put("status", status);
+        out.put("imageUri", imageUri.startsWith("https://") || imageUri.startsWith("firestore://") ? imageUri : "");
         out.put("createdAt", createdAt);
         return out;
     }

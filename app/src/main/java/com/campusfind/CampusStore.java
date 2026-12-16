@@ -111,7 +111,7 @@ public final class CampusStore {
         ArrayList<CampusItem> previous = items(context);
         Map<String, String> localPhotos = new HashMap<>();
         for (CampusItem item : previous) {
-            if (!item.imageUri.isEmpty() && !item.imageUri.startsWith("https://")) localPhotos.put(item.id, item.imageUri);
+            if (!item.imageUri.isEmpty()) localPhotos.put(item.id, item.imageUri);
         }
         for (CampusItem item : remote) {
             if (item.imageUri.isEmpty() && localPhotos.containsKey(item.id)) item.imageUri = localPhotos.get(item.id);
@@ -119,7 +119,22 @@ public final class CampusStore {
         saveItems(context, remote);
     }
 
+    public static void updateItemImageReference(Context context, String itemId, String imageReference) {
+        ArrayList<CampusItem> items = items(context);
+        for (CampusItem item : items) {
+            if (item.id.equals(itemId)) {
+                item.imageUri = imageReference;
+                saveItems(context, items);
+                return;
+            }
+        }
+    }
+
     public static void upsertItem(Context context, CampusItem item) {
+        upsertItem(context, item, null);
+    }
+
+    public static void upsertItem(Context context, CampusItem item, Runnable onSaved) {
         if (item.ownerUid.isEmpty()) item.ownerUid = FirebaseCloud.currentUid();
         ArrayList<CampusItem> items = items(context);
         boolean replaced = false;
@@ -128,7 +143,7 @@ public final class CampusStore {
         }
         if (!replaced) items.add(0, item);
         saveItems(context, items);
-        FirebaseCloud.saveItem(context, item);
+        FirebaseCloud.saveItem(context, item, onSaved);
     }
 
     public static boolean deleteItem(Context context, String id, String requesterUid) {
