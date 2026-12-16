@@ -59,6 +59,34 @@ service cloud.firestore {
         && (resource.data.ownerUid == request.auth.uid
           || resource.data.claimantUid == request.auth.uid
           || isCampusAdmin());
+
+      match /messages/{messageId} {
+        function parentClaim() {
+          return get(/databases/$(database)/documents/claims/$(claimId)).data;
+        }
+
+        function isParticipant() {
+          return parentClaim().ownerUid == request.auth.uid
+            || parentClaim().claimantUid == request.auth.uid;
+        }
+
+        allow read: if signedIn() && isParticipant();
+        allow create: if signedIn()
+          && isParticipant()
+          && request.resource.data.senderUid == request.auth.uid
+          && request.resource.data.senderName is string
+          && request.resource.data.body is string
+          && request.resource.data.body.size() > 0
+          && request.resource.data.body.size() <= 3000
+          && request.resource.data.createdAt is int
+          && (request.resource.data.kind == 'TEXT'
+            || (request.resource.data.kind == 'PROOF_REQUEST'
+              && parentClaim().ownerUid == request.auth.uid)
+            || (request.resource.data.kind == 'PROOF'
+              && parentClaim().claimantUid == request.auth.uid))
+          && parentClaim().status in ['PENDING', 'VERIFIED'];
+        allow update, delete: if false;
+      }
     }
   }
 }

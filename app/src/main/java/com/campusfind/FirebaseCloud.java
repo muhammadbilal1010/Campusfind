@@ -30,6 +30,10 @@ public final class FirebaseCloud {
         void onError(String message);
     }
 
+    public interface MessagesCallback {
+        void onMessages(ArrayList<CampusMessage> messages);
+    }
+
     private static final String TAG = "CampusFindFirebase";
     private static final Map<String, ListenerRegistration> ownerClaimListeners = new HashMap<>();
     private static final Map<String, Map<String, CampusClaim>> claimSources = new HashMap<>();
@@ -37,6 +41,7 @@ public final class FirebaseCloud {
     private static ListenerRegistration myClaimListener;
     private static ListenerRegistration allClaimListener;
     private static ListenerRegistration userListener;
+    private static ListenerRegistration conversationListener;
     private static Context appContext;
     private static String syncedUid = "";
     private static boolean syncedAdmin;
@@ -125,6 +130,46 @@ public final class FirebaseCloud {
                 .addOnFailureListener(error -> reportFailure("Claim message could not be sent", error));
     }
 
+    public static void listenConversation(String claimId, MessagesCallback callback) {
+        stopConversation();
+        conversationListener = FirebaseFirestore.getInstance().collection("claims").document(claimId)
+                .collection("messages").orderBy("createdAt", Query.Direction.ASCENDING)
+                .addSnapshotListener((snapshot, error) -> {
+                    if (error != null) { reportFailure("Conversation could not be loaded", error); return; }
+                    if (snapshot == null) return;
+                    ArrayList<CampusMessage> messages = new ArrayList<>();
+                    for (DocumentSnapshot document : snapshot.getDocuments()) {
+                        Map<String, Object> data = document.getData();
+                        if (data != null) messages.add(CampusMessage.fromMap(document.getId(), data));
+                    }
+                    callback.onMessages(messages);
+                });
+    }
+
+    public static void stopConversation() {
+        if (conversationListener != null) conversationListener.remove();
+        conversationListener = null;
+    }
+
+    public static void sendConversationMessage(Context context, CampusClaim claim,
+                                               String body, String kind, Runnable onSent) {
+        FirebaseUser user = FirebaseAuth.getInstance().getCurrentUser();
+        if (user == null || claim == null || body == null || body.trim().isEmpty()) return;
+        String uid = user.getUid();
+        if (!uid.equals(claim.ownerUid) && !uid.equals(claim.claimantUid)) return;
+
+        Map<String, Object> data = new HashMap<>();
+        data.put("senderUid", uid);
+        data.put("senderName", CampusStore.profileName(context));
+        data.put("body", body.trim());
+        data.put("kind", kind);
+        data.put("createdAt", System.currentTimeMillis());
+        FirebaseFirestore.getInstance().collection("claims").document(claim.id).collection("messages")
+                .document().set(data)
+                .addOnSuccessListener(ignored -> { if (onSent != null) onSent.run(); })
+                .addOnFailureListener(error -> reportFailure("Message could not be sent", error));
+    }
+
     public static void startSync(Context context, String uid, boolean admin,
                                  Runnable changed, ErrorCallback errors) {
         stopSync();
@@ -171,6 +216,7 @@ public final class FirebaseCloud {
     }
 
     public static void stopSync() {
+        stopConversation();
         if (itemListener != null) itemListener.remove();
         if (myClaimListener != null) myClaimListener.remove();
         if (allClaimListener != null) allClaimListener.remove();

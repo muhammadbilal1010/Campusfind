@@ -59,6 +59,8 @@ public class MainActivity extends Activity {
 
     private LinearLayout root;
     private LinearLayout page;
+    private ScrollView pageScroll;
+    private LinearLayout inboxMessageList;
     private String activeTab = "home";
     private String browseQuery = "";
     private String categoryFilter = "Everything";
@@ -94,7 +96,7 @@ public class MainActivity extends Activity {
 
         boolean samePage(ScreenState other) {
             return route.equals(other.route)
-                    && (!route.equals("detail") || argument.equals(other.argument));
+                    && (!(route.equals("detail") || route.equals("conversation")) || argument.equals(other.argument));
         }
     }
 
@@ -170,6 +172,8 @@ public class MainActivity extends Activity {
                 case "report": showReport(previous.argument); break;
                 case "my_reports": showMyReports(); break;
                 case "my_claims": showMyClaims(); break;
+                case "inbox": showInbox(); break;
+                case "conversation": showConversation(previous.argument); break;
                 case "owner_claims": showOwnerClaims(previous.argument); break;
                 case "admin": showAdmin(); break;
                 default: showHome(); break;
@@ -185,6 +189,10 @@ public class MainActivity extends Activity {
 
     private void enterScreen(String route, String argument) {
         ScreenState next = new ScreenState(route, argument);
+        if (currentScreen != null && "conversation".equals(currentScreen.route)
+                && (!"conversation".equals(next.route) || !currentScreen.argument.equals(next.argument))) {
+            FirebaseCloud.stopConversation();
+        }
         if (!restoringScreen && currentScreen != null && !currentScreen.samePage(next)) {
             screenHistory.push(currentScreen);
         }
@@ -204,7 +212,7 @@ public class MainActivity extends Activity {
             view.setPadding(0, insets.getSystemWindowInsetTop(), 0, insets.getSystemWindowInsetBottom());
             return insets;
         });
-        ScrollView scroll = new ScrollView(this); scroll.setFillViewport(false); scroll.setClipToPadding(false);
+        ScrollView scroll = new ScrollView(this); pageScroll = scroll; scroll.setFillViewport(false); scroll.setClipToPadding(false);
         page = new LinearLayout(this); page.setOrientation(LinearLayout.VERTICAL);
         page.setPadding(dp(22), dp(14), dp(22), dp(bottomNav ? 24 : 32));
         scroll.addView(page, new ScrollView.LayoutParams(-1, -2));
@@ -522,7 +530,8 @@ public class MainActivity extends Activity {
     }
 
     private void refreshCurrentScreen() {
-        if (currentScreen == null || "welcome".equals(currentScreen.route) || "report".equals(currentScreen.route)) return;
+        if (currentScreen == null || "welcome".equals(currentScreen.route) || "report".equals(currentScreen.route)
+                || "conversation".equals(currentScreen.route)) return;
         ScreenState current = currentScreen;
         switch (current.route) {
             case "home": showHome(); break;
@@ -535,6 +544,7 @@ public class MainActivity extends Activity {
                 break;
             case "my_reports": showMyReports(); break;
             case "my_claims": showMyClaims(); break;
+            case "inbox": showInbox(); break;
             case "owner_claims": showOwnerClaims(current.argument); break;
             case "admin": showAdmin(); break;
             default: showHome(); break;
@@ -868,6 +878,9 @@ public class MainActivity extends Activity {
         card.addView(text(claim.claimantEmail,12,C_MUTED,false),top(8));
         card.addView(text("Message to you",10,C_SAGE_DARK,true),top(11));
         card.addView(text("“"+claim.message+"”",14,C_INK_SOFT,false),top(3));
+        TextView conversation=button("Open inbox conversation",C_SAGE,C_INK);
+        card.addView(conversation,top(11));
+        conversation.setOnClickListener(v->showConversation(claim.id));
         if(("PENDING".equals(claim.status) && "OPEN".equals(item.status))
                 || ("VERIFIED".equals(claim.status) && "VERIFIED".equals(item.status))) {
             LinearLayout actions=row();card.addView(actions,top(13));
@@ -890,6 +903,148 @@ public class MainActivity extends Activity {
             CampusItem item=findItem(claim.itemId); page.addView(claimCard(claim,item,false),top(10)); count++;
         }
         if(count==0) emptyState("No claims to track", "Message the poster of a lost or found report and your conversation will appear here.");
+    }
+
+    private void showInbox() {
+        enterScreen("inbox", "");
+        startPage(true, "inbox"); addMasthead("inbox");
+        TextView eyebrow=text("PRIVATE CONVERSATIONS",10,C_CLAY,true); eyebrow.setLetterSpacing(.1f); page.addView(eyebrow,top(22));
+        TextView title=text("Your inbox.",30,C_INK,true); title.setTypeface(Typeface.create("serif",Typeface.BOLD)); page.addView(title,top(4));
+        page.addView(text("Talk with the person who posted or claimed an item. Share ownership clues privately.",13,C_INK_SOFT,false),top(5));
+        ArrayList<CampusClaim> claims=CampusStore.claims(this);
+        claims.sort((a,b)->Long.compare(b.createdAt,a.createdAt));
+        int count=0;
+        String uid=FirebaseCloud.currentUid();
+        for(CampusClaim claim:claims) {
+            boolean poster=claim.ownerUid.equals(uid);
+            boolean claimant=claim.claimantUid.equals(uid);
+            if(!poster&&!claimant) continue;
+            CampusItem item=findItem(claim.itemId);
+            String itemTitle=item==null?"Campus item":item.title;
+            String other=poster?claim.claimantName:(item==null?"The poster":item.ownerName);
+            LinearLayout card=panel(C_SURFACE,18);card.setPadding(dp(15),dp(14),dp(15),dp(14));
+            LinearLayout heading=row();heading.setGravity(Gravity.CENTER_VERTICAL);
+            TextView name=text(other.isEmpty()?"Campus member":other,16,C_INK,true);
+            heading.addView(name,new LinearLayout.LayoutParams(0,-2,1));
+            heading.addView(chip(claimStatusLabel(claim.status),true,"VERIFIED".equals(claim.status)||"RETURNED".equals(claim.status)));
+            card.addView(heading);
+            card.addView(text(itemTitle,13,C_INK_SOFT,true),top(7));
+            card.addView(text(claim.message,12,C_MUTED,false),top(4));
+            TextView open=button("Open conversation",C_SAGE,C_INK);card.addView(open,top(11));
+            open.setOnClickListener(v->showConversation(claim.id));
+            card.setOnClickListener(v->showConversation(claim.id));
+            page.addView(card,top(10));count++;
+        }
+        if(count==0) emptyState("Your inbox is quiet","When someone sends or receives a claim, you can message them here.");
+    }
+
+    private void showConversation(String claimId) {
+        CampusClaim claim=findClaim(claimId);
+        if(claim==null) { toast("This conversation is no longer available."); showInbox(); return; }
+        String uid=FirebaseCloud.currentUid();
+        boolean poster=claim.ownerUid.equals(uid);
+        boolean claimant=claim.claimantUid.equals(uid);
+        if(!poster&&!claimant) { toast("Only people on this claim can open its conversation."); showInbox(); return; }
+        CampusItem item=findItem(claim.itemId);
+        String itemTitle=item==null?"Campus item":item.title;
+        String other=poster?claim.claimantName:(item==null?"The poster":item.ownerName);
+        enterScreen("conversation",claim.id);
+        startPage(false,"");addBackMasthead("Inbox",this::navigateBack);
+        TextView title=text(itemTitle,23,C_INK,true);title.setTypeface(Typeface.create("serif",Typeface.BOLD));page.addView(title,top(16));
+        page.addView(text((other.isEmpty()?"Campus member":other)+"  ·  "+(poster?"claimant":"poster"),13,C_INK_SOFT,false),top(4));
+        page.addView(chip(claimStatusLabel(claim.status),true,"VERIFIED".equals(claim.status)||"RETURNED".equals(claim.status)),top(9));
+        page.addView(text("Keep one identifying detail private and use it to confirm ownership.",12,C_MUTED,false),top(10));
+
+        boolean canMessage="PENDING".equals(claim.status)||"VERIFIED".equals(claim.status);
+        if(poster&&canMessage) {
+            TextView ask=button("Ask for proof",C_CLAY_LIGHT,C_CLAY);page.addView(ask,top(12));
+            ask.setOnClickListener(v->sendProofRequest(claim));
+        }
+        if(poster&&canMessage&&item!=null
+                && ("OPEN".equals(item.status)||"VERIFIED".equals(item.status))) {
+            TextView mark=button(item.type.equals("FOUND")?"Mark as claimed":"Mark as returned",C_INK,C_WHITE);
+            page.addView(mark,top(8));mark.setOnClickListener(v->markItemClaimed(item,claim));
+        }
+
+        inboxMessageList=column();page.addView(inboxMessageList,top(14));
+        if(!canMessage) page.addView(text("This claim is closed. You can still read the conversation.",12,C_MUTED,false),top(11));
+
+        if(canMessage) addConversationComposer(claim,claimant);
+        FirebaseCloud.listenConversation(claim.id,messages->runOnUiThread(()->{
+            if(isFinishing()||currentScreen==null||!"conversation".equals(currentScreen.route)
+                    ||!claim.id.equals(currentScreen.argument)||inboxMessageList==null)return;
+            renderConversationMessages(inboxMessageList,messages);
+            if(pageScroll!=null)pageScroll.post(()->pageScroll.fullScroll(View.FOCUS_DOWN));
+        }));
+    }
+
+    private void addConversationComposer(CampusClaim claim,boolean claimant) {
+        LinearLayout composer=column();composer.setPadding(dp(13),dp(10),dp(13),dp(10));
+        composer.setBackground(shape(C_SURFACE,0));
+        EditText draft=field(claimant?"Reply or describe proof privately…":"Write a message…",
+                InputType.TYPE_CLASS_TEXT|InputType.TYPE_TEXT_FLAG_CAP_SENTENCES|InputType.TYPE_TEXT_FLAG_MULTI_LINE);
+        draft.setMaxLines(4);composer.addView(draft);
+        LinearLayout actions=row();actions.setGravity(Gravity.CENTER_VERTICAL);composer.addView(actions,top(8));
+        if(claimant) {
+            TextView proof=button("Send proof",C_SAGE,C_INK);actions.addView(proof,new LinearLayout.LayoutParams(0,dp(42),1));
+            proof.setOnClickListener(v->sendConversationDraft(claim,draft,"PROOF"));
+            TextView send=button("Send",C_INK,C_WHITE);LinearLayout.LayoutParams sendP=new LinearLayout.LayoutParams(dp(78),dp(42));sendP.leftMargin=dp(7);actions.addView(send,sendP);
+            send.setOnClickListener(v->sendConversationDraft(claim,draft,"TEXT"));
+        } else {
+            TextView send=button("Send message",C_INK,C_WHITE);actions.addView(send,new LinearLayout.LayoutParams(-1,dp(42)));
+            send.setOnClickListener(v->sendConversationDraft(claim,draft,"TEXT"));
+        }
+        root.addView(composer,new LinearLayout.LayoutParams(-1,-2));
+    }
+
+    private void sendConversationDraft(CampusClaim claim,EditText draft,String kind) {
+        String body=draft.getText().toString().trim();
+        if(body.isEmpty()) { draft.setError("Write a message first.");return; }
+        FirebaseCloud.sendConversationMessage(this,claim,body,kind,()->runOnUiThread(()->{
+            if(currentScreen!=null&&"conversation".equals(currentScreen.route)&&claim.id.equals(currentScreen.argument)) {
+                draft.setText("");
+                if(pageScroll!=null)pageScroll.post(()->pageScroll.fullScroll(View.FOCUS_DOWN));
+            }
+        }));
+    }
+
+    private void sendProofRequest(CampusClaim claim) {
+        String request="Please tell me one private identifying detail about the item that wasn't included in the post. Keep sensitive ID numbers and passwords private.";
+        FirebaseCloud.sendConversationMessage(this,claim,request,"PROOF_REQUEST",()->runOnUiThread(()->toast("Proof request sent.")));
+    }
+
+    private void renderConversationMessages(LinearLayout target,ArrayList<CampusMessage> messages) {
+        target.removeAllViews();
+        if(messages.isEmpty()) {
+            target.addView(text("No messages yet. Send a note or ask for a private ownership detail.",12,C_MUTED,false),top(8));
+            return;
+        }
+        String uid=FirebaseCloud.currentUid();
+        for(CampusMessage message:messages) {
+            boolean mine=message.senderUid.equals(uid);
+            LinearLayout line=row();line.setGravity(mine?Gravity.RIGHT:Gravity.LEFT);
+            LinearLayout bubble=panel(mine?C_SAGE:C_SURFACE,17);bubble.setPadding(dp(13),dp(10),dp(13),dp(10));
+            String label="PROOF_REQUEST".equals(message.kind)?"PROOF REQUEST":("PROOF".equals(message.kind)?"PROOF DETAIL":message.senderName);
+            bubble.addView(text(label,9,mine?C_SAGE_DARK:C_CLAY,true));
+            TextView body=text(message.body,14,C_INK_SOFT,false);body.setMaxWidth(dp(260));body.setLineSpacing(dp(3),1f);bubble.addView(body,top(5));
+            String time=message.createdAt==0?"":new java.text.SimpleDateFormat("h:mm a · d MMM",Locale.getDefault()).format(new java.util.Date(message.createdAt));
+            if(!time.isEmpty())bubble.addView(text(time,9,C_MUTED,false),top(5));
+            if(mine) {
+                line.addView(new View(this),new LinearLayout.LayoutParams(0,1,1));line.addView(bubble);
+            } else {
+                line.addView(bubble);line.addView(new View(this),new LinearLayout.LayoutParams(0,1,1));
+            }
+            target.addView(line,top(8));
+        }
+    }
+
+    private String claimStatusLabel(String status) {
+        switch(status) {
+            case "VERIFIED":return "APPROVED";
+            case "RETURNED":return "CLAIMED / RETURNED";
+            case "REJECTED":return "DECLINED";
+            default:return "WAITING FOR REPLY";
+        }
     }
 
     private void showAdmin() {
@@ -925,6 +1080,10 @@ public class MainActivity extends Activity {
             TextView reject=button("Decline",C_CLAY_LIGHT,C_CLAY); LinearLayout.LayoutParams rp=new LinearLayout.LayoutParams(dp(86),dp(42));rp.leftMargin=dp(8);actions.addView(reject,rp);
             accept.setOnClickListener(v->{if(item!=null)chooseClaimant(item,claim);else{updateClaimStatus(claim.id,"VERIFIED");showAdmin();}});
             reject.setOnClickListener(v->{updateClaimStatus(claim.id,"REJECTED");showAdmin();});
+        } else {
+            TextView conversation=button("Open inbox conversation",C_SAGE,C_INK);
+            card.addView(conversation,top(11));
+            conversation.setOnClickListener(v->showConversation(claim.id));
         }
         return card;
     }
@@ -1010,8 +1169,11 @@ public class MainActivity extends Activity {
             CampusClaim claim=new CampusClaim();claim.id="claim-"+UUID.randomUUID();claim.itemId=item.id;claim.claimantName=CampusStore.profileName(this);claim.claimantEmail=CampusStore.profileEmail(this);claim.claimantUid=FirebaseCloud.currentUid();claim.ownerUid=item.ownerUid;claim.message=note;claim.status="PENDING";claim.createdAt=System.currentTimeMillis();
             CampusStore.addClaim(this,claim,()->runOnUiThread(()->{
                 if(isFinishing())return;
-                toast("Your message was sent to the poster.");
-                CampusItem current=findItem(item.id);if(current!=null)showDetail(current);
+                FirebaseCloud.sendConversationMessage(this,claim,note,"TEXT",()->runOnUiThread(()->{
+                    if(isFinishing())return;
+                    toast("Your message was sent to the poster.");
+                    CampusItem current=findItem(item.id);if(current!=null)showDetail(current);
+                }));
             }));
             dialog.dismiss();toast("Sending your message…");
         }));dialog.show();
@@ -1102,6 +1264,11 @@ public class MainActivity extends Activity {
 
     private CampusItem findItem(String id) { for(CampusItem item:CampusStore.items(this))if(item.id.equals(id))return item;return null; }
 
+    private CampusClaim findClaim(String id) {
+        for(CampusClaim claim:CampusStore.claims(this)) if(claim.id.equals(id)) return claim;
+        return null;
+    }
+
     private void choosePhoto() {
         Intent pick=new Intent(Intent.ACTION_OPEN_DOCUMENT);pick.addCategory(Intent.CATEGORY_OPENABLE);pick.setType("image/*");pick.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION|Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION);
         try { startActivityForResult(pick,42); } catch(Exception e) { toast("The photo picker isn’t available on this device."); }
@@ -1141,7 +1308,7 @@ public class MainActivity extends Activity {
         LinearLayout bar=row();bar.setGravity(Gravity.CENTER);bar.setBackground(shape(C_SURFACE,0));bar.setPadding(dp(7),dp(7),dp(7),dp(5));
         GradientDrawable bg=shape(C_SURFACE,0);bg.setStroke(dp(1),C_LINE);bar.setBackground(bg);
         bar.addView(navItem("home","Home","home",selected));bar.addView(navItem("search","Search","search",selected));
-        bar.addView(navItem("bookmark","Saved","saved",selected));bar.addView(navItem("person","You","profile",selected));
+        bar.addView(navItem("chat","Inbox","inbox",selected));bar.addView(navItem("bookmark","Saved","saved",selected));bar.addView(navItem("person","You","profile",selected));
         return bar;
     }
 
@@ -1151,7 +1318,7 @@ public class MainActivity extends Activity {
         item.addView(iconWrap,new LinearLayout.LayoutParams(dp(42),dp(29)));
         TextView caption=text(label,10,active?C_INK:C_MUTED,active);caption.setGravity(Gravity.CENTER);item.addView(caption,top(2));
         LinearLayout.LayoutParams p=new LinearLayout.LayoutParams(0,dp(53),1);item.setLayoutParams(p);
-        item.setOnClickListener(v->{switch(key){case "home":showHome();break;case "search":showBrowse("");break;case "saved":showSaved();break;case "profile":showProfile();break;}});
+        item.setOnClickListener(v->{switch(key){case "home":showHome();break;case "search":showBrowse("");break;case "inbox":showInbox();break;case "saved":showSaved();break;case "profile":showProfile();break;}});
         return item;
     }
 
@@ -1321,6 +1488,7 @@ public class MainActivity extends Activity {
                 case "search": canvas.drawCircle(10.5f,10.5f,6.5f,p);line(canvas,15.4f,15.4f,21f,21f);break;
                 case "pin": path.reset();path.moveTo(6,9.5f);path.cubicTo(6,2,18,2,18,9.5f);path.cubicTo(18,14,12,21,12,21);path.cubicTo(12,21,6,14,6,9.5f);canvas.drawPath(path,p);canvas.drawCircle(12,9.5f,2.3f,p);break;
                 case "bookmark": path.reset();path.moveTo(6,3.5f);path.lineTo(18,3.5f);path.lineTo(18,21);path.lineTo(12,16.5f);path.lineTo(6,21);path.close();canvas.drawPath(path,p);break;
+                case "chat": canvas.drawRoundRect(3,4,21,18,3,3,p);line(canvas,7,18,6,21,11,18);canvas.drawCircle(8,11,0.7f,p);canvas.drawCircle(12,11,0.7f,p);canvas.drawCircle(16,11,0.7f,p);break;
                 case "home":line(canvas,3,10,12,3,21,10);canvas.drawRoundRect(5,9,19,21,2,2,p);line(canvas,10,21,10,14,14,14,14,21);break;
                 case "person":canvas.drawCircle(12,8,4,p);path.reset();path.moveTo(4,21);path.cubicTo(4,15,8,13,12,13);path.cubicTo(16,13,20,15,20,21);canvas.drawPath(path,p);break;
                 case "book":path.reset();path.moveTo(3.5f,5);path.quadTo(8,3,12,6);path.quadTo(16,3,20.5f,5);path.lineTo(20.5f,20);path.quadTo(16,18,12,21);path.quadTo(8,18,3.5f,20);path.close();canvas.drawPath(path,p);line(canvas,12,6,12,20);break;
