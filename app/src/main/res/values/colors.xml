@@ -1,14 +1,20 @@
 <resources>
-    <color name="ink">#183B37</color>
-    <color name="ink_soft">#46615B</color>
-    <color name="paper">#F6F4EE</color>
-    <color name="surface">#FFFEFA</color>
-    <color name="line">#E5E4DB</color>
-    <color name="sage">#DCE9DC</color>
-    <color name="sage_dark">#69836F</color>
-    <color name="clay">#C96C4B</color>
-    <color name="clay_light">#F5E3D9</color>
-    <color name="gold">#D9AC61</color>
-    <color name="muted">#858A80</color>
+    <color name="ink">#17201C</color>
+    <color name="ink_soft">#66706A</color>
+    <color name="paper">#F7F8F7</color>
+    <color name="surface">#FFFFFF</color>
+    <color name="line">#E3E8E5</color>
+    <color name="sage">#E6F2ED</color>
+    <color name="sage_dark">#0B6B4F</color>
+    <color name="clay">#B91C1C</color>
+    <color name="clay_light">#FEF2F2</color>
+    <color name="gold">#B45309</color>
+    <color name="muted">#9AA39D</color>
+    <color name="found">#15803D</color>
+    <color name="found_light">#F0FDF4</color>
+    <color name="pending_light">#FFFBEB</color>
+    <color name="closed">#475569</color>
+    <color name="closed_light">#F1F5F9</color>
+    <color name="brand_pressed">#09573F</color>
     <color name="white">#FFFFFF</color>
 </resources>
