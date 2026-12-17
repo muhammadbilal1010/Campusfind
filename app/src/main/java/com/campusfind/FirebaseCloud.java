@@ -364,6 +364,7 @@ public final class FirebaseCloud {
         itemListener = db.collection("items").addSnapshotListener((snapshot, error) -> {
             if (error != null) { reportFailure("Reports could not be loaded", error); return; }
             if (snapshot == null || appContext == null) return;
+            if (snapshot.isEmpty() && snapshot.getMetadata().isFromCache()) return;
             ArrayList<CampusItem> items = new ArrayList<>();
             for (DocumentSnapshot document : snapshot.getDocuments()) {
                 Map<String, Object> data = document.getData();

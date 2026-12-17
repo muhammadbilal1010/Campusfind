@@ -19,6 +19,8 @@ import java.util.Set;
 /** Small account-scoped cache for offline display; Firestore remains the shared source of truth. */
 public final class CampusStore {
     private static final String LEGACY_PREFS = "campusfind_local_v1";
+    private static final String REMOVED_ITEMS_PREFS = "campusfind_removed_items_v1";
+    private static final String REMOVED_ITEM_IDS = "removed_item_ids";
     private static final String ITEMS = "items";
     private static final String CLAIMS = "claims";
     private static String activeUid = "";
@@ -58,6 +60,7 @@ public final class CampusStore {
             for (int i = 0; i < oldItems.length(); i++) {
                 CampusItem item = CampusItem.fromJson(oldItems.getJSONObject(i));
                 if (item.id.startsWith("demo-") || item.id.startsWith("sample-")) continue;
+                if (removedItemIds(context).contains(item.id)) continue;
                 if (!item.ownerEmail.equalsIgnoreCase(email)) continue;
                 item.ownerUid = uid;
                 if (existing.containsKey(item.id)) {
@@ -95,9 +98,11 @@ public final class CampusStore {
             for (int i = 0; i < array.length(); i++) result.add(CampusItem.fromJson(array.getJSONObject(i)));
         } catch (JSONException ignored) { }
 
-        boolean removedDemoData = result.removeIf(item -> item.id.startsWith("sample-")
-                || item.id.startsWith("demo-found-") || item.id.startsWith("demo-lost-"));
-        if (removedDemoData) saveItems(context, result);
+        Set<String> removed = removedItemIds(context);
+        boolean removedStaleItems = result.removeIf(item -> item.id.startsWith("sample-")
+                || item.id.startsWith("demo-found-") || item.id.startsWith("demo-lost-")
+                || removed.contains(item.id));
+        if (removedStaleItems) saveItems(context, result);
         return result;
     }
 
@@ -107,7 +112,25 @@ public final class CampusStore {
         prefs(context).edit().putString(ITEMS, array.toString()).apply();
     }
 
+    public static void markItemRemovedLocally(Context context, String itemId) {
+        if (itemId == null || itemId.isEmpty()) return;
+        SharedPreferences removedPrefs = context.getSharedPreferences(REMOVED_ITEMS_PREFS, Context.MODE_PRIVATE);
+        Set<String> removed = new HashSet<>(removedPrefs.getStringSet(REMOVED_ITEM_IDS, new HashSet<>()));
+        removed.add(itemId);
+        removedPrefs.edit().putStringSet(REMOVED_ITEM_IDS, removed).apply();
+        ArrayList<CampusItem> current = items(context);
+        current.removeIf(item -> item.id.equals(itemId));
+        saveItems(context, current);
+    }
+
+    private static Set<String> removedItemIds(Context context) {
+        SharedPreferences removedPrefs = context.getSharedPreferences(REMOVED_ITEMS_PREFS, Context.MODE_PRIVATE);
+        return new HashSet<>(removedPrefs.getStringSet(REMOVED_ITEM_IDS, new HashSet<>()));
+    }
+
     public static void replaceRemoteItems(Context context, ArrayList<CampusItem> remote) {
+        Set<String> removed = removedItemIds(context);
+        remote.removeIf(item -> removed.contains(item.id));
         ArrayList<CampusItem> previous = items(context);
         Map<String, String> localPhotos = new HashMap<>();
         for (CampusItem item : previous) {
@@ -159,6 +182,7 @@ public final class CampusStore {
         }
         if (!canDelete) return false;
 
+        markItemRemovedLocally(context, id);
         saveItems(context, items);
         Set<String> saved = savedIds(context);
         saved.remove(id);

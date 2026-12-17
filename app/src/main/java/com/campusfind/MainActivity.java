@@ -96,7 +96,8 @@ public class MainActivity extends Activity {
 
         boolean samePage(ScreenState other) {
             return route.equals(other.route)
-                    && (!(route.equals("detail") || route.equals("conversation")) || argument.equals(other.argument));
+                    && (!(route.equals("detail") || route.equals("conversation") || route.equals("edit_report"))
+                    || argument.equals(other.argument));
         }
     }
 
@@ -170,6 +171,7 @@ public class MainActivity extends Activity {
                     if (item == null) showHome(); else showDetail(item);
                     break;
                 case "report": showReport(previous.argument); break;
+                case "edit_report": showEditReport(previous.argument); break;
                 case "my_reports": showMyReports(); break;
                 case "my_claims": showMyClaims(); break;
                 case "inbox": showInbox(); break;
@@ -531,6 +533,7 @@ public class MainActivity extends Activity {
 
     private void refreshCurrentScreen() {
         if (currentScreen == null || "welcome".equals(currentScreen.route) || "report".equals(currentScreen.route)
+                || "edit_report".equals(currentScreen.route)
                 || "conversation".equals(currentScreen.route)) return;
         ScreenState current = currentScreen;
         switch (current.route) {
@@ -580,12 +583,7 @@ public class MainActivity extends Activity {
 
         LinearLayout search = searchBar("Search items, places, or clues"); LinearLayout.LayoutParams sp = top(17); page.addView(search, sp);
         search.setOnClickListener(v -> showBrowse(""));
-        LinearLayout stats = row(); LinearLayout.LayoutParams stp = top(17); page.addView(stats, stp);
         ArrayList<CampusItem> items = activeItems(CampusStore.items(this));
-        int count = items.size();
-        statTile(stats, String.valueOf(count), "open reports", C_SAGE);
-        View stgap = new View(this); stats.addView(stgap, new LinearLayout.LayoutParams(dp(9), 1));
-        statTile(stats, String.valueOf(CampusStore.claims(this).size()), "claims in motion", C_CLAY_LIGHT);
 
         sectionHeader("Recently posted", "See all", () -> showBrowse(""));
         if (items.isEmpty()) {
@@ -667,7 +665,9 @@ public class MainActivity extends Activity {
         selectedItem = item;
         startPage(false, ""); addBackMasthead("Report details", this::navigateBack);
         LinearLayout art = panel(colorFor(item.category), 24); art.setGravity(Gravity.CENTER); art.setMinimumHeight(dp(176));
-        art.addView(new IconView(this, iconFor(item.category), C_INK)); page.addView(art, top(16));
+        art.addView(new IconView(this, iconFor(item.category), C_INK),
+                new LinearLayout.LayoutParams(dp(56), dp(56)));
+        page.addView(art, top(16));
         LinearLayout tags = row(); tags.setGravity(Gravity.CENTER_VERTICAL); LinearLayout.LayoutParams tp = top(16); page.addView(tags, tp);
         TextView kind = chip(item.type.equals("FOUND") ? "FOUND ON CAMPUS" : "LOST ON CAMPUS", true, item.type.equals("FOUND")); tags.addView(kind);
         tags.addView(text("  ·  " + item.date, 12, C_MUTED, false));
@@ -703,8 +703,8 @@ public class MainActivity extends Activity {
         if (!owner && "OPEN".equals(item.status)) {
             String action = item.type.equals("FOUND") ? "This might be mine" : "I found this item";
             TextView claim = button(action, C_INK, C_WHITE); actions.addView(claim, new LinearLayout.LayoutParams(0, dp(50), 1)); claim.setOnClickListener(v -> claimItem(item));
-        } else if (owner && item.type.equals("LOST") && "OPEN".equals(item.status)) {
-            TextView own = button("Update my report", C_INK, C_WHITE); actions.addView(own, new LinearLayout.LayoutParams(0, dp(50), 1)); own.setOnClickListener(v -> toast("Report updates are available from your profile."));
+        } else if (owner) {
+            TextView own = button("Update my report", C_INK, C_WHITE); actions.addView(own, new LinearLayout.LayoutParams(0, dp(50), 1)); own.setOnClickListener(v -> showEditReport(item.id));
         } else {
             TextView state = button(statusLabel(item.status), C_SAGE_DARK, C_WHITE); actions.addView(state, new LinearLayout.LayoutParams(0, dp(50), 1));
         }
@@ -735,11 +735,27 @@ public class MainActivity extends Activity {
     }
 
     private void showReport(String initialType) {
-        enterScreen("report", initialType);
-        reportPhoto = null; reportDate = CampusStore.today();
-        startPage(false, ""); addBackMasthead("New report", this::navigateBack);
+        showReport(initialType, null);
+    }
+
+    private void showEditReport(String itemId) {
+        CampusItem item = findItem(itemId);
+        if (item == null || !isOwner(item)) {
+            toast("Only the person who posted this report can update it.");
+            navigateBack();
+            return;
+        }
+        showReport(item.type, item);
+    }
+
+    private void showReport(String initialType, CampusItem editingItem) {
+        boolean editing = editingItem != null;
+        enterScreen(editing ? "edit_report" : "report", editing ? editingItem.id : initialType);
+        reportPhoto = null;
+        reportDate = editing ? editingItem.date : CampusStore.today();
+        startPage(false, ""); addBackMasthead(editing ? "Update report" : "New report", this::navigateBack);
         TextView eyebrow = text("A FEW DETAILS HELP A LOT", 10, C_CLAY, true); eyebrow.setLetterSpacing(.12f); page.addView(eyebrow, top(21));
-        TextView heading = text("Let’s get it\non the map.", 29, C_INK, true); heading.setTypeface(Typeface.create("serif", Typeface.BOLD)); page.addView(heading, top(5));
+        TextView heading = text(editing ? "Make a quick\nupdate." : "Let’s get it\non the map.", 29, C_INK, true); heading.setTypeface(Typeface.create("serif", Typeface.BOLD)); page.addView(heading, top(5));
         TextView note = text("Keep one identifying detail private for verification.", 12, C_INK_SOFT, false); page.addView(note, top(5));
 
         final String[] reportType = {initialType};
@@ -756,9 +772,10 @@ public class MainActivity extends Activity {
         foundTab.setOnClickListener(v -> { reportType[0]="FOUND"; updateToggle.run(); });
 
         EditText title = field("What are we looking for?", InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_CAP_SENTENCES);
+        if (editing) title.setText(editingItem.title);
         page.addView(formLabel("ITEM NAME"), top(20)); page.addView(title, top(7));
         page.addView(formLabel("CATEGORY"), top(17));
-        final String[] category = {"Electronics"};
+        final String[] category = {editing ? editingItem.category : "Electronics"};
         HorizontalScrollView catScroll = new HorizontalScrollView(this); catScroll.setHorizontalScrollBarEnabled(false);
         LinearLayout categories = row(); categories.setGravity(Gravity.CENTER_VERTICAL); catScroll.addView(categories);
         final ArrayList<TextView> catButtons = new ArrayList<>();
@@ -770,32 +787,47 @@ public class MainActivity extends Activity {
         page.addView(catScroll, top(7));
 
         EditText location = field("Building, room, or campus landmark", InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_CAP_SENTENCES);
+        if (editing) location.setText(editingItem.location);
         page.addView(formLabel("WHERE WAS IT?"), top(11)); page.addView(location, top(7));
         TextView date = button("◷   " + reportDate, C_SURFACE, C_INK_SOFT); date.setGravity(Gravity.CENTER_VERTICAL | Gravity.LEFT); date.setPadding(dp(15),0,dp(15),0);
         page.addView(formLabel("WHEN?"), top(17)); page.addView(date, top(7)); date.setOnClickListener(v -> pickDate(date));
         EditText description = field("Color, brand, a nearby landmark — anything that helps.", InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_CAP_SENTENCES | InputType.TYPE_TEXT_FLAG_MULTI_LINE);
+        if (editing) description.setText(editingItem.description);
         description.setGravity(Gravity.TOP | Gravity.LEFT); description.setMinLines(3); description.setMaxLines(5);
         page.addView(formLabel("A FEW MORE DETAILS"), top(17)); page.addView(description, top(7));
-        photoLabel = button("＋   Add a photo (optional)", C_SAGE, C_INK); page.addView(photoLabel, top(13)); photoLabel.setOnClickListener(v -> choosePhoto());
+        photoLabel = button(editing && !editingItem.imageUri.isEmpty()
+                ? "✓   Photo already attached" : "＋   Add a photo (optional)", C_SAGE, C_INK);
+        page.addView(photoLabel, top(13)); photoLabel.setOnClickListener(v -> choosePhoto());
         TextView privacy = text("If it’s a found item, leave one identifying feature out of the public description. The owner can share it privately in a claim.", 11, C_MUTED, false);
         privacy.setLineSpacing(dp(3), 1f); page.addView(privacy, top(13));
-        TextView submit = button("Post report", C_INK, C_WHITE); page.addView(submit, top(18));
+        TextView submit = button(editing ? "Save changes" : "Post report", C_INK, C_WHITE); page.addView(submit, top(18));
         submit.setOnClickListener(v -> {
             String name = title.getText().toString().trim(), place = location.getText().toString().trim();
             if (name.length()<3 || place.length()<2) { toast("Add an item name and a campus location first."); return; }
-            CampusItem item = new CampusItem(); item.id="item-"+UUID.randomUUID(); item.type=reportType[0];
+            CampusItem item = editing ? editingItem : new CampusItem();
+            if (!editing) {
+                item.id="item-"+UUID.randomUUID(); item.ownerName=CampusStore.profileName(this);
+                item.ownerEmail=CampusStore.profileEmail(this); item.ownerUid=FirebaseCloud.currentUid();
+                item.status="OPEN"; item.createdAt=System.currentTimeMillis();
+            }
+            item.type=reportType[0];
             item.title=name; item.category=category[0]; item.location=place; item.date=reportDate;
-            item.description=description.getText().toString().trim(); item.ownerName=CampusStore.profileName(this);
-            item.ownerEmail=CampusStore.profileEmail(this); item.ownerUid=FirebaseCloud.currentUid(); item.status="OPEN"; item.createdAt=System.currentTimeMillis();
-            item.imageUri=reportPhoto == null ? "" : reportPhoto.toString();
+            item.description=description.getText().toString().trim();
+            if (reportPhoto != null) item.imageUri=reportPhoto.toString();
             boolean hasPhoto = reportPhoto != null;
             CampusStore.upsertItem(this, item, () -> runOnUiThread(() -> {
-                if (!isFinishing()) toast(hasPhoto
-                        ? "Your report and photo are on the campus board."
-                        : "Your report is on the campus board.");
+                if (!isFinishing()) toast(editing ? "Your report was updated."
+                        : (hasPhoto ? "Your report and photo are on the campus board."
+                        : "Your report is on the campus board."));
             }));
-            toast(hasPhoto ? "Saving your report and photo…" : "Saving your report…");
-            screenHistory.clear(); currentScreen = new ScreenState("home", ""); showDetail(item);
+            if (editing) {
+                toast("Saving your changes…");
+                currentScreen = screenHistory.isEmpty() ? null : screenHistory.pop();
+                showDetail(item);
+            } else {
+                toast(hasPhoto ? "Saving your report and photo…" : "Saving your report…");
+                screenHistory.clear(); currentScreen = new ScreenState("home", ""); showDetail(item);
+            }
         });
     }
 
@@ -844,6 +876,8 @@ public class MainActivity extends Activity {
         int count=0;
         for(CampusItem item:sortedItems(CampusStore.items(this))) if(isOwner(item)) {
             LinearLayout wrap=column(); wrap.addView(itemCard(item),top(10));
+            TextView update=button("Update report",C_INK,C_WHITE); wrap.addView(update,top(6));
+            update.setOnClickListener(v->showEditReport(item.id));
             if (countClaims(item.id) > 0) {
                 int pendingClaims = countPendingClaims(item.id);
                 TextView review=button(pendingClaims > 0 ? "Review " + pendingClaims + (pendingClaims == 1 ? " claim" : " claims") : "View claim decision",C_SAGE,C_INK);
@@ -1116,7 +1150,8 @@ public class MainActivity extends Activity {
         LinearLayout.LayoutParams wh=new LinearLayout.LayoutParams(0,-2,1);wh.leftMargin=dp(4);where.addView(location,wh);copy.addView(where,top(7));
         if("CLAIM_PENDING".equals(item.status)||"VERIFIED".equals(item.status)||"RETURNED".equals(item.status)||"CLOSED".equals(item.status)) copy.addView(chip(statusLabel(item.status),true,item.status.equals("VERIFIED")||item.status.equals("RETURNED")),top(7));
         LinearLayout art=panel(colorFor(item.category),15); art.setGravity(Gravity.CENTER);
-        art.addView(new IconView(this,iconFor(item.category),C_INK));
+        art.addView(new IconView(this,iconFor(item.category),C_INK),
+                new LinearLayout.LayoutParams(dp(38),dp(38)));
         LinearLayout.LayoutParams artp=new LinearLayout.LayoutParams(dp(63),dp(69));artp.leftMargin=dp(11);outer.addView(art,artp);
         card.setOnClickListener(v->showDetail(item));
         return card;
@@ -1454,24 +1489,26 @@ public class MainActivity extends Activity {
     }
     private CampusItem selectedItem(String id) { return findItem(id); }
     private int colorFor(String category) {
-        if(category.contains("ID"))return Color.rgb(221,235,218);
-        if(category.contains("Electronics"))return Color.rgb(225,231,237);
-        if(category.contains("Wallet"))return Color.rgb(244,225,209);
-        if(category.contains("Book"))return Color.rgb(237,229,206);
-        if(category.contains("Bottle"))return Color.rgb(219,234,228);
-        if(category.contains("Access"))return Color.rgb(242,226,217);
-        if(category.contains("Bag"))return Color.rgb(233,226,211);
+        String normalized = category == null ? "" : category.toLowerCase(Locale.ROOT);
+        if(normalized.contains("id"))return Color.rgb(221,235,218);
+        if(normalized.contains("electronics"))return Color.rgb(225,231,237);
+        if(normalized.contains("wallet"))return Color.rgb(244,225,209);
+        if(normalized.contains("book"))return Color.rgb(237,229,206);
+        if(normalized.contains("bottle"))return Color.rgb(219,234,228);
+        if(normalized.contains("access"))return Color.rgb(242,226,217);
+        if(normalized.contains("bag"))return Color.rgb(233,226,211);
         return Color.rgb(232,233,215);
     }
     private String iconFor(String category) {
-        if(category.contains("ID"))return "card";
-        if(category.contains("Electronics"))return "device";
-        if(category.contains("Wallet"))return "wallet";
-        if(category.contains("Book"))return "book";
-        if(category.contains("Bottle"))return "bottle";
-        if(category.contains("Key"))return "key";
-        if(category.contains("Access"))return "umbrella";
-        if(category.contains("Bag"))return "bag";
+        String normalized = category == null ? "" : category.toLowerCase(Locale.ROOT);
+        if(normalized.contains("id"))return "card";
+        if(normalized.contains("electronics"))return "device";
+        if(normalized.contains("wallet"))return "wallet";
+        if(normalized.contains("book"))return "book";
+        if(normalized.contains("bottle"))return "bottle";
+        if(normalized.contains("key"))return "key";
+        if(normalized.contains("access"))return "umbrella";
+        if(normalized.contains("bag"))return "bag";
         return "spark";
     }
 
